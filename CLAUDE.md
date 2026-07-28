@@ -46,7 +46,7 @@ The renderer never imports Electron or Tauri APIs directly — it only calls `wi
 
 **Adding/changing a feature usually means editing in parallel:** `renderer.js` (UI) + the method in **both** `preload.js` and `bridge.js` + (for Tauri) a `#[tauri::command]` in `main.rs`. Keep the two `window.api` surfaces behaviorally identical.
 
-`ui/export-args.js` is shared by both backends — Electron `main.js` `require()`s it; `bridge.js` uses it as the browser global `window.QTExportArgs`. Keep it **pure** (no Node/DOM/framework). It maps each export "kind" (`lossless`, `precise`, `reencode`, `audio`, `gif`, `stripAudio`, `frame`) to ffmpeg args. **Never duplicate ffmpeg arg logic anywhere else.**
+`ui/export-args.js` is shared by both backends — Electron `main.js` `require()`s it; `bridge.js` uses it as the browser global `window.QTExportArgs`. Keep it **pure** (no Node/DOM/framework). It maps each export "kind" (`lossless`, `precise`, `reencode`, `audio`, `gif`, `stripAudio`, `frame`, `concat`) to ffmpeg args. **Never duplicate ffmpeg arg logic anywhere else.**
 
 Note the export flow differs by backend: in Electron, `exportClip(opts)` is one IPC call and `main.js` does dialogs + ffmpeg + atomic file move. In Tauri, `bridge.js`'s `exportClip` runs the dialogs in JS (`open_dialog`/`save_dialog`/`save_choice`), builds args via `export-args.js`, then calls the Rust `run_export` command (which only spawns ffmpeg, streams progress, and moves the temp file into place).
 
@@ -72,6 +72,9 @@ Note the export flow differs by backend: in Electron, `exportClip(opts)` is one 
 - **Precise mode** re-encodes (frame-accurate); for containers that can't hold H.264/AAC it forces a `.mp4` output.
 - **Hardware encoders are runtime-probed** (`hw_encoders` / `detectHwEncoders` test-encode a few frames per candidate) — never assume availability. Candidates are per-platform (VideoToolbox / NVENC / QSV / AMF). The codec dropdown is populated from what actually works.
 - In-place "replace" always writes a temp file first, then atomically moves it over the original.
+- **拼接模式** (the list icon left of ⋯) collects trimmed segments — possibly from several files — in a right sidebar, reorderable by dragging, then exports them as one video (`concat` kind). Unlike every other kind it takes **many inputs and no single source range**: `buildArgs` hands it straight to `buildConcatArgs`, and the renderer passes `start: 0 / end: <total>` purely so both backends compute the progress percentage. Like frame/audio/gif it is forced to "save as" in both backends. It has two modes:
+  - `mode: 'copy'` — the **concat demuxer**, no re-encode. Only valid when every segment matches on codecs/geometry/fps/container (`concatCompat()` in `renderer.js` gates it, and it's the default whenever it passes). The demuxer reads its segment list from a **file, not argv**, so `export-args.js` only emits the text (`buildConcatList`, kept pure) and each backend writes it to a temp file and passes the path back as `opts.listPath` — Electron in `exportClip` (removed in a `finally`), Tauri via `run_export`'s `listFile` param (removed by a `Drop` guard, so `?` early-returns still clean up). Backslashes are escape characters in the list parser, so Windows paths are written with forward slashes. Cuts snap to keyframes like any stream copy, so a seam can drift by up to one GOP.
+  - `mode: 'encode'` — the **concat filter**. Every segment is scaled+padded onto one canvas with one fps and pixel format, so it handles any mix of sources but always re-encodes. Segments with no audio track get an `anullsrc` filler of matching length, because the filter refuses to run unless every segment supplies one audio stream.
 
 ## CI
 

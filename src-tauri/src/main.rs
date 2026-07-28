@@ -753,6 +753,25 @@ fn preserve_file_times(dest: &str, meta: &std::fs::Metadata) {
     let _ = filetime::set_file_times(dest, atime, mtime);
 }
 
+// A scratch file the export needs on disk (currently the lossless-concat
+// segment list, which the concat demuxer reads instead of taking argv).
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ListFile {
+    path: String,
+    content: String,
+}
+
+// Removes the scratch file on every exit path, including the `?` early returns.
+struct TempFileGuard(Option<String>);
+impl Drop for TempFileGuard {
+    fn drop(&mut self) {
+        if let Some(p) = &self.0 {
+            let _ = std::fs::remove_file(p);
+        }
+    }
+}
+
 #[tauri::command]
 async fn run_export(
     app: tauri::AppHandle,
@@ -763,8 +782,13 @@ async fn run_export(
     is_replace: bool,
     total_dur: f64,
     preserve_times: bool,
+    list_file: Option<ListFile>,
 ) -> Result<String, String> {
     let tools = require_tools(&app)?;
+    let _list_guard = TempFileGuard(list_file.as_ref().map(|l| l.path.clone()));
+    if let Some(l) = &list_file {
+        std::fs::write(&l.path, &l.content).map_err(|e| e.to_string())?;
+    }
     // Capture the source's dates before a replace overwrites/removes it.
     let src_meta = if preserve_times {
         std::fs::metadata(&original_path).ok()

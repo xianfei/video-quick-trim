@@ -6,7 +6,7 @@ const crypto = require('crypto');
 const { spawn, spawnSync } = require('child_process');
 
 // Shared ffmpeg-arg logic (also used by the Tauri bridge) — single source of truth.
-const { buildArgs, outputExtFor, suffixFor, hmsToSeconds } = require('../ui/export-args.js');
+const { buildArgs, buildConcatList, outputExtFor, suffixFor, hmsToSeconds } = require('../ui/export-args.js');
 
 const VIDEO_EXTS = ['mp4', 'mov', 'mkv', 'm4v', 'avi', 'webm', 'ts', 'flv', 'wmv'];
 
@@ -395,10 +395,10 @@ ipcMain.handle('exportClip', async (evt, opts) => {
   let srcTimes = null;
   if (opts.preserveTimes) { try { srcTimes = fs.statSync(filePath); } catch (_) {} }
 
-  // Frame / audio / GIF produce inherently new files — replacing the source
-  // makes no sense, so force "save as" for those.
+  // Frame / audio / GIF / concat produce inherently new files — replacing the
+  // source makes no sense, so force "save as" for those.
   let target = opts.target;
-  if (kind === 'frame' || kind === 'audio' || kind === 'gif') target = 'saveAs';
+  if (['frame', 'audio', 'gif', 'concat'].includes(kind)) target = 'saveAs';
 
   let finalPath;
   if (target === 'saveAs') {
@@ -424,6 +424,15 @@ ipcMain.handle('exportClip', async (evt, opts) => {
   const tmpDir = target === 'saveAs' ? path.dirname(finalPath) : dir;
   const tmpName = path.basename(finalPath, outExt);
   const tmpPath = path.join(tmpDir, `.${tmpName}_qt_tmp_${process.pid}_${rnd}${outExt}`);
+
+  // Lossless concat reads its segment list from a file, not argv — write it
+  // alongside the temp output and hand the path to the (pure) arg builder.
+  let listPath = null;
+  if (kind === 'concat' && opts.mode === 'copy') {
+    listPath = path.join(tmpDir, `.${tmpName}_qt_list_${process.pid}_${rnd}.txt`);
+    fs.writeFileSync(listPath, buildConcatList(opts), 'utf8');
+    opts.listPath = listPath;
+  }
   const args = buildArgs(opts, tmpPath);
 
   try {
@@ -438,6 +447,8 @@ ipcMain.handle('exportClip', async (evt, opts) => {
   } catch (err) {
     safeUnlink(tmpPath);
     throw err;
+  } finally {
+    safeUnlink(listPath);
   }
 });
 

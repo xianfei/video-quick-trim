@@ -115,6 +115,7 @@ async function loadVideo(p, autoplay = settings.autoplay) {
 
     renderSelection();
     updateInputs();
+    renderClips();   // refresh the 拼接列表's "current file" highlight / add button
     buildFilmstrip(p);
   } catch (err) {
     toast('无法读取该视频：' + err.message, true);
@@ -474,6 +475,7 @@ $('close-btn').addEventListener('click', () => {
   filePath = null;
   editor.classList.add('hidden');
   dropzone.classList.remove('hidden');
+  renderClips(); // the list survives closing a file — only the highlight changes
 });
 
 async function openFile() {
@@ -667,9 +669,13 @@ function exportErrorMessage(err) {
 
 // Single entry point for every export kind. opts.filePath/start/end are filled
 // from current state; needChoice asks replace-vs-saveAs first.
-async function performExport(opts, { needChoice = false, msg = '正在导出…' } = {}) {
-  if (!filePath) return;
-  opts.filePath = filePath;
+async function performExport(opts, { needChoice = false, msg = '正在导出…', errorHint = '' } = {}) {
+  // Most exports act on the open file; 拼接 supplies its own (the first segment,
+  // which only seeds the default save name).
+  if (!opts.filePath) {
+    if (!filePath) return;
+    opts.filePath = filePath;
+  }
   if (opts.start == null) opts.start = startT;
   if (opts.end == null) opts.end = endT;
 
@@ -714,7 +720,7 @@ async function performExport(opts, { needChoice = false, msg = '正在导出…'
     off();
     overlay.classList.add('hidden');
     if (isReplace) reattachVideo(resumeAt); // original is intact on failure — restore the preview
-    toast(exportErrorMessage(err), true);
+    toast(exportErrorMessage(err) + (errorHint ? '\n' + errorHint : ''), true);
   }
 }
 
@@ -842,6 +848,7 @@ function loadHwEncoders() {
       opt.value = enc.id;
       opt.textContent = enc.label;
       reVcodec.insertBefore(opt, vp9opt);
+      ccVcodec.appendChild(opt.cloneNode(true)); // 拼接 offers the same encoders
     }
   });
 }
@@ -915,3 +922,330 @@ $('gif-export').addEventListener('click', () => {
     gifWidth: $('gif-width').value ? Number($('gif-width').value) : null
   }, { msg: '正在生成 GIF…' });
 });
+
+// ---------- 拼接模式 (concat) ----------
+// A side panel holding an ordered list of trimmed segments. Segments are picked
+// with the normal timeline selection and added one by one — including from
+// different source files — then reordered by dragging and exported as one video.
+const clipsBtn = $('clips-btn');
+const clipPanel = $('clip-panel');
+const cpList = $('cp-list');
+const cpEmpty = $('cp-empty');
+const cpCount = $('cp-count');
+const cpTotal = $('cp-total');
+const cpAddBtn = $('cp-add');
+const cpExportBtn = $('cp-export');
+const clipAddBtn = $('clip-add');
+
+let clips = [];      // ordered segments: {id, filePath, name, start, end, hasAudio, width, height, fps, thumb}
+let clipSeq = 0;
+
+const clipDur = (c) => Math.max(0, c.end - c.start);
+const clipsTotal = () => clips.reduce((n, c) => n + clipDur(c), 0);
+const concatMode = () => !clipPanel.classList.contains('hidden');
+
+function setConcatMode(on) {
+  clipPanel.classList.toggle('hidden', !on);
+  clipsBtn.classList.toggle('on', on);
+  clipAddBtn.classList.toggle('hidden', !on);
+  renderClips();
+  // The timeline just changed width — re-lay the selection over it.
+  renderSelection();
+  updatePlayhead();
+}
+clipsBtn.addEventListener('click', () => setConcatMode(!concatMode()));
+
+// Grab a still for the list row straight from the hidden capture decoder — no
+// ffmpeg round-trip. Returns null when the codec can't be decoded for preview.
+async function grabClipThumb(t) {
+  if (!framesCapable || !capVideo) return null;
+  const ok = await seekCapture(t);
+  if (!ok) return null;
+  const vw = capVideo.videoWidth, vh = capVideo.videoHeight;
+  if (!vw || !vh) return null;
+  const c = document.createElement('canvas');
+  c.width = 124; c.height = 72;                       // 2× the CSS box (retina)
+  const scale = Math.max(c.width / vw, c.height / vh); // cover
+  const dw = vw * scale, dh = vh * scale;
+  try {
+    c.getContext('2d').drawImage(capVideo, (c.width - dw) / 2, (c.height - dh) / 2, dw, dh);
+    return c.toDataURL('image/jpeg', 0.72);
+  } catch (_) { return null; }
+}
+
+async function addCurrentClip() {
+  if (!filePath) return;
+  if (endT - startT < MIN_GAP) { toast('选区太短，无法加入拼接列表。', true); return; }
+  const i = currentInfo || {};
+  const clip = {
+    id: ++clipSeq,
+    filePath,
+    name: i.name || filePath.replace(/^.*[\\/]/, ''),
+    start: startT,
+    end: endT,
+    hasAudio: !!i.acodec,   // audio-less segments get silence filled in at export
+    vcodec: i.vcodec || '',
+    acodec: i.acodec || '',
+    ext: (i.ext || '').toLowerCase(),
+    width: i.width || 0,
+    height: i.height || 0,
+    fps: i.fps || 0,
+    thumb: null
+  };
+  clips.push(clip);
+  if (!concatMode()) setConcatMode(true); else renderClips();
+  toast('已加入拼接列表（第 ' + clips.length + ' 段）');
+
+  clip.thumb = await grabClipThumb(clip.start);
+  // Patch the one row in place — a full re-render would abort an ongoing drag.
+  const el = cpList.querySelector('.cp-item[data-id="' + clip.id + '"] .cp-thumb');
+  if (el) paintThumb(el, clip);
+}
+cpAddBtn.addEventListener('click', addCurrentClip);
+clipAddBtn.addEventListener('click', addCurrentClip);
+
+function paintThumb(el, c) {
+  if (c.thumb) {
+    el.textContent = '';
+    el.style.backgroundImage = 'url("' + c.thumb + '")';
+    el.style.backgroundSize = 'cover';
+    el.style.backgroundPosition = 'center';
+  } else {
+    el.textContent = '🎞';
+  }
+}
+
+function renderClips() {
+  cpCount.textContent = String(clips.length);
+  cpTotal.textContent = formatTime(clipsTotal());
+  cpEmpty.classList.toggle('hidden', clips.length > 0);
+  cpExportBtn.disabled = clips.length === 0;
+  cpAddBtn.disabled = !filePath;
+  cpList.innerHTML = '';
+  clips.forEach((c, i) => cpList.appendChild(buildClipRow(c, i)));
+}
+
+function buildClipRow(c, i) {
+  const el = document.createElement('div');
+  el.className = 'cp-item' + (c.filePath === filePath ? ' current' : '');
+  el.dataset.id = String(c.id);
+  el.title = c.filePath + '\n点击跳到该片段 · 拖拽调整顺序';
+  el.innerHTML =
+    '<div class="cp-idx"></div>' +
+    '<div class="cp-thumb"></div>' +
+    '<div class="cp-info"><div class="cp-name"></div><div class="cp-time"></div></div>' +
+    '<button class="cp-del" title="移除">✕</button>';
+  el.querySelector('.cp-idx').textContent = String(i + 1);
+  el.querySelector('.cp-name').textContent = c.name;
+  el.querySelector('.cp-time').textContent =
+    formatTime(c.start) + ' → ' + formatTime(c.end) + ' · ' + clipDur(c).toFixed(2) + 's';
+  paintThumb(el.querySelector('.cp-thumb'), c);
+  el.querySelector('.cp-del').addEventListener('click', (e) => {
+    e.stopPropagation();
+    clips = clips.filter((x) => x !== c);
+    renderClips();
+  });
+  el.addEventListener('mousedown', (e) => beginClipDrag(e, el, c));
+  return el;
+}
+
+// Pointer-driven reordering (not HTML5 drag-and-drop, which both shells already
+// use for file drops): the lifted row follows the cursor while the rows it
+// passes slide out of the way. A press with no movement is a plain click.
+function beginClipDrag(ev, el, clip) {
+  if (ev.button !== 0 || ev.target.closest('.cp-del')) return;
+  ev.preventDefault();
+  const rows = Array.from(cpList.children);
+  const from = rows.indexOf(el);
+  const step = rows.length > 1 ? Math.abs(rows[1].offsetTop - rows[0].offsetTop) : el.offsetHeight;
+  const startY = ev.clientY;
+  let to = from;
+  let moved = false;
+
+  const move = (e) => {
+    const dy = e.clientY - startY;
+    if (!moved) {
+      if (Math.abs(dy) < 4) return;         // slack, so a click isn't a drag
+      moved = true;
+      el.classList.add('dragging');
+      rows.forEach((x) => { if (x !== el) x.classList.add('shifting'); });
+    }
+    el.style.transform = 'translateY(' + dy + 'px)';
+    to = Math.max(0, Math.min(rows.length - 1, from + Math.round(dy / step)));
+    rows.forEach((x, i) => {
+      if (x === el) return;
+      let shift = 0;
+      if (from < to && i > from && i <= to) shift = -step;
+      else if (from > to && i >= to && i < from) shift = step;
+      x.style.transform = shift ? 'translateY(' + shift + 'px)' : '';
+    });
+  };
+
+  const up = () => {
+    window.removeEventListener('mousemove', move);
+    window.removeEventListener('mouseup', up);
+    rows.forEach((x) => { x.style.transform = ''; x.classList.remove('shifting'); });
+    el.classList.remove('dragging');
+    if (!moved) { openClip(clip); return; }
+    if (to !== from) clips.splice(to, 0, clips.splice(from, 1)[0]);
+    renderClips();
+  };
+
+  window.addEventListener('mousemove', move);
+  window.addEventListener('mouseup', up);
+}
+
+// Clicking a row puts the editor back on that segment (loading its source file
+// first if it isn't the open one), so it can be re-trimmed and re-added.
+async function openClip(c) {
+  if (c.filePath !== filePath) {
+    await loadVideo(c.filePath, false);
+    if (c.filePath !== filePath) return; // load failed / still waiting on ffmpeg
+  }
+  startT = Math.max(0, Math.min(c.start, duration));
+  endT = Math.min(duration, Math.max(c.end, startT + MIN_GAP));
+  video.currentTime = startT;
+  renderSelection();
+  updateInputs();
+  renderClips();
+}
+
+// --- concat export modal ---
+const ccVcodec = $('cc-vcodec');
+const ccCrf = $('cc-crf');
+const ccCrfVal = $('cc-crf-val');
+const ccCrfLabel = $('cc-crf-label');
+const ccCrfWrap = $('cc-crf-wrap');
+const ccBitrateLabel = $('cc-bitrate-label');
+const ccBitrate = $('cc-bitrate');
+const ccRes = $('cc-res');
+const ccFps = $('cc-fps');
+const ccAudio = $('cc-audio');
+const ccContainer = $('cc-container');
+
+ccCrf.addEventListener('input', () => { ccCrfVal.textContent = ccCrf.value; });
+function syncConcatUI() {
+  const isHw = isHwCodec(ccVcodec.value);
+  ccCrfLabel.classList.toggle('hidden', isHw);
+  ccCrfWrap.classList.toggle('hidden', isHw);
+  ccBitrateLabel.classList.toggle('hidden', !isHw);
+  ccBitrate.classList.toggle('hidden', !isHw);
+}
+ccVcodec.addEventListener('change', syncConcatUI);
+syncConcatUI();
+
+// --- lossless vs. re-encode ---
+// The concat demuxer can stream-copy, but only if the segments are already
+// uniform: same codecs, geometry and container. Anything else has to be
+// decoded and normalised, which means re-encoding.
+const ccModeCopy = $('cc-mode-copy');
+const ccModeEncode = $('cc-mode-encode');
+const ccIncompat = $('cc-incompat');
+const ccEncodeOpts = $('cc-encode-opts');
+
+function concatCompat() {
+  if (!clips.length) return { ok: false, why: '' };
+  const a = clips[0];
+  const differs = (key) => clips.some((c) => c[key] !== a[key]);
+  if (differs('vcodec')) return { ok: false, why: '各片段的视频编码不同' };
+  if (differs('acodec')) return { ok: false, why: '各片段的音频编码不同' };
+  if (differs('width') || differs('height')) return { ok: false, why: '各片段的分辨率不同' };
+  if (differs('ext')) return { ok: false, why: '各片段的封装格式不同' };
+  // A frame-rate mismatch means mismatched timebases — copy would drift.
+  if (clips.some((c) => Math.abs((c.fps || 0) - (a.fps || 0)) > 0.01)) {
+    return { ok: false, why: '各片段的帧率不同' };
+  }
+  return { ok: true, why: '' };
+}
+
+const ccMode = () => (ccModeCopy.checked && !ccModeCopy.disabled ? 'copy' : 'encode');
+
+function syncConcatMode() {
+  const copy = ccMode() === 'copy';
+  ccEncodeOpts.classList.toggle('hidden', copy);
+  $('cc-note').textContent = copy
+    ? '无损拼接直接复制原始流，不重新编码，画质零损失、速度极快。与普通无损裁剪一样，每段起点会吸附到最近的关键帧，接缝最多可能偏移一个关键帧间隔（常见 1–10 秒）。需要帧精确请改用重新编码拼接。'
+    : '重新编码会把所有片段统一到同一分辨率与帧率：画幅不同的片段等比缩放并补黑边，没有音轨的片段补等长静音。';
+  renderConcatSummary();
+}
+ccModeCopy.addEventListener('change', syncConcatMode);
+ccModeEncode.addEventListener('change', syncConcatMode);
+
+// The output canvas every segment is scaled/padded onto, plus its frame rate.
+// Defaults follow the first segment (and the highest source fps), which keeps a
+// same-source stitch pixel-for-pixel at its original geometry.
+function concatGeometry() {
+  const even = window.QTExportArgs.even;
+  const first = clips[0] || {};
+  const ar = (first.width && first.height) ? first.width / first.height : 16 / 9;
+  const pick = ccRes.value ? Number(ccRes.value) : 0;
+  const height = pick || first.height || 1080;
+  const width = pick ? Math.round(height * ar) : (first.width || 1920);
+  const srcFps = Math.max(0, ...clips.map((c) => c.fps || 0));
+  const fps = ccFps.value ? Number(ccFps.value)
+    : Math.min(120, Math.max(1, Math.round(srcFps))) || 30;
+  return { width: even(width), height: even(height), fps };
+}
+
+function renderConcatSummary() {
+  const files = new Set(clips.map((c) => c.filePath)).size;
+  const first = clips[0] || {};
+  const copy = ccMode() === 'copy';
+  const g = concatGeometry();
+  $('cc-summary').innerHTML =
+    '共 <b></b> 个片段（来自 <b></b> 个文件），总时长 <b></b><br>输出画面：<b></b>';
+  const b = $('cc-summary').querySelectorAll('b');
+  b[0].textContent = String(clips.length);
+  b[1].textContent = String(files);
+  b[2].textContent = formatTime(clipsTotal());
+  b[3].textContent = copy
+    ? (first.width && first.height ? first.width + '×' + first.height : '原始') + ' · 保持原编码'
+    : g.width + '×' + g.height + ' · ' + g.fps + ' fps';
+}
+ccRes.addEventListener('change', renderConcatSummary);
+ccFps.addEventListener('change', renderConcatSummary);
+
+cpExportBtn.addEventListener('click', () => {
+  if (!clips.length) { toast('拼接列表还是空的。', true); return; }
+  // Offer lossless whenever the segments allow it, and default to it.
+  const compat = concatCompat();
+  ccModeCopy.disabled = !compat.ok;
+  $('cc-mode-copy-label').classList.toggle('disabled', !compat.ok);
+  ccIncompat.classList.toggle('hidden', compat.ok);
+  ccIncompat.textContent = compat.ok ? '' : compat.why + '，无法直接流复制，只能重新编码拼接。';
+  if (compat.ok) ccModeCopy.checked = true; else ccModeEncode.checked = true;
+  // "跟随源片段" is the safe container for a stream copy; re-encode needs a real one.
+  ccContainer.value = compat.ok ? '' : 'mp4';
+  syncConcatMode();
+  openModal('concat-modal');
+});
+
+$('cc-export').addEventListener('click', () => {
+  if (!clips.length) return;
+  closeModal($('concat-modal'));
+  const copy = ccMode() === 'copy';
+  const g = concatGeometry();
+  performExport({
+    kind: 'concat',
+    mode: copy ? 'copy' : 'encode',
+    filePath: clips[0].filePath,      // only seeds the default save name/folder
+    start: 0, end: clipsTotal(),      // drives the progress percentage
+    // Stream copy keeps the source container unless the user picks another.
+    container: ccContainer.value || (clips[0].ext || 'mp4'),
+    segments: clips.map((c) => ({
+      filePath: c.filePath, start: c.start, end: c.end, hasAudio: c.hasAudio
+    })),
+    video: {
+      codec: ccVcodec.value,
+      crf: Number(ccCrf.value),
+      bitrate: ccBitrate.value,
+      width: g.width, height: g.height, fps: g.fps
+    },
+    audio: { mode: ccAudio.value === 'remove' ? 'remove' : 'encode', bitrate: '192k' }
+  }, {
+    msg: copy ? '正在无损拼接…' : '正在拼接导出（重新编码）…',
+    errorHint: copy ? '若源片段其实并不完全一致，请改用「重新编码拼接」。' : ''
+  });
+});
+
+renderClips();

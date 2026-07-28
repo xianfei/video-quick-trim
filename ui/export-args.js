@@ -21,6 +21,9 @@
     return m ? m[1] : '';
   }
 
+  // Encoders reject odd dimensions (yuv420p needs even width/height).
+  const even = (n) => Math.max(2, Math.round(n / 2) * 2);
+
   // Parse "HH:MM:SS.xx" / "MM:SS" / seconds into a number of seconds.
   function hmsToSeconds(t) {
     if (typeof t === 'number') return t;
@@ -38,6 +41,7 @@
       case 'frame': return '.' + (opts.frameFormat || 'png');
       case 'audio': return { mp3: '.mp3', m4a: '.m4a', aac: '.m4a', wav: '.wav', flac: '.flac' }[opts.audioFormat || 'mp3'];
       case 'gif': return '.gif';
+      case 'concat':
       case 'reencode': return '.' + (opts.container || 'mp4');
       case 'precise': return MP4_LIKE.test(srcExt) ? srcExt : '.mp4';
       case 'stripAudio':
@@ -48,12 +52,135 @@
 
   // Default filename suffix for "save as".
   function suffixFor(kind) {
-    const map = { frame: '_frame', audio: '_audio', gif: '', stripAudio: '_noaudio' };
+    const map = { frame: '_frame', audio: '_audio', gif: '', stripAudio: '_noaudio', concat: '_merged' };
     return kind in map ? map[kind] : '_trimmed';
+  }
+
+  // Video-encoder args (codec + quality knobs) shared by 'reencode' and 'concat'.
+  function videoEncoderArgs(v, outPath) {
+    const codec = v.codec || 'libx264';
+    const out = ['-c:v', codec];
+    if (isHwEncoder(codec)) {
+      out.push('-b:v', v.bitrate || '8M');
+    } else if (codec === 'libvpx-vp9') {
+      out.push('-b:v', '0', '-crf', String(v.crf != null ? v.crf : 31));
+    } else {
+      out.push('-crf', String(v.crf != null ? v.crf : 23), '-preset', v.preset || 'medium');
+    }
+    if (isHevcEncoder(codec) && MP4_OR_MOV.test(outPath)) out.push('-tag:v', 'hvc1');
+    return out;
+  }
+
+  // --- concat: lossless (stream-copy) path -----------------------------------
+  //
+  // The concat DEMUXER joins segments without re-encoding, but it reads its
+  // segment list from a file rather than argv. This module stays pure, so it
+  // only produces the text — each backend writes it to a temp file and passes
+  // the path back as opts.listPath.
+  //
+  // Only valid when every segment shares codecs/geometry/container (the caller
+  // checks); ffmpeg errors out otherwise, which is safe — the export writes to
+  // a temp file, so the original is untouched.
+
+  // Escape a path for a concat list line. Backslashes are escape characters in
+  // the demuxer's parser, so Windows paths must use forward slashes (ffmpeg
+  // accepts them); a literal quote becomes '\''.
+  function concatListPath(p) {
+    return String(p).replace(/\\/g, '/').replace(/'/g, "'\\''");
+  }
+
+  function buildConcatList(opts) {
+    const lines = ['# Quick Trim concat list'];
+    for (const s of (opts.segments || [])) {
+      lines.push("file '" + concatListPath(s.filePath) + "'");
+      lines.push('inpoint ' + hmsToSeconds(s.start));
+      lines.push('outpoint ' + hmsToSeconds(s.end));
+    }
+    return lines.join('\n') + '\n';
+  }
+
+  // Stitch several trimmed segments (possibly from different files, with
+  // different codecs / sizes / frame rates) into one video.
+  //
+  // opts.mode 'copy' → concat demuxer, no re-encode (see above). Like every
+  // other stream-copy cut, each segment's start snaps to a keyframe.
+  //
+  // opts.mode 'encode' → every segment is decoded and normalised to a single
+  // canvas (letterboxed to keep its aspect), frame rate and pixel format, then
+  // joined by the concat FILTER — the only way to join heterogeneous sources.
+  // Segments with no audio track get a matching stretch of silence appended as
+  // an extra lavfi input, so the filter still sees one audio stream per segment
+  // (it refuses to run otherwise).
+  function buildConcatArgs(opts, outPath) {
+    if (opts.mode === 'copy') {
+      return ['-f', 'concat', '-safe', '0', '-i', opts.listPath,
+        '-map', '0:v?', '-map', '0:a?', '-map', '0:s?', '-c', 'copy',
+        ...(MP4_OR_MOV.test(outPath) ? ['-movflags', '+faststart'] : []),
+        '-y', outPath];
+    }
+    const segs = opts.segments || [];
+    const v = opts.video || {};
+    const a = opts.audio || {};
+    const container = opts.container || 'mp4';
+    const W = even(v.width || 1920);
+    const H = even(v.height || 1080);
+    const fps = v.fps || 30;
+    const keepAudio = a.mode !== 'remove';
+
+    const durOf = (s) => Math.max(0.001, hmsToSeconds(s.end) - hmsToSeconds(s.start));
+
+    const args = [];
+    for (const s of segs) {
+      args.push('-ss', String(hmsToSeconds(s.start)), '-t', String(durOf(s)), '-i', s.filePath);
+    }
+    // Silence fillers live after all real inputs, so segment i stays input i.
+    const silenceIdx = {};
+    if (keepAudio) {
+      let next = segs.length;
+      segs.forEach((s, i) => {
+        if (s.hasAudio) return;
+        args.push('-f', 'lavfi', '-t', String(durOf(s)),
+          '-i', 'anullsrc=channel_layout=stereo:sample_rate=48000');
+        silenceIdx[i] = next++;
+      });
+    }
+
+    const chains = [];
+    const feeds = [];
+    segs.forEach((s, i) => {
+      chains.push(
+        `[${i}:v]scale=${W}:${H}:force_original_aspect_ratio=decrease,` +
+        `pad=${W}:${H}:(ow-iw)/2:(oh-ih)/2,setsar=1,fps=${fps},format=yuv420p,` +
+        `setpts=PTS-STARTPTS[v${i}]`
+      );
+      feeds.push(`[v${i}]`);
+      if (!keepAudio) return;
+      const src = s.hasAudio ? `${i}:a` : `${silenceIdx[i]}:a`;
+      chains.push(
+        `[${src}]aformat=sample_fmts=fltp:sample_rates=48000:channel_layouts=stereo,` +
+        `asetpts=PTS-STARTPTS[a${i}]`
+      );
+      feeds.push(`[a${i}]`);
+    });
+    chains.push(
+      `${feeds.join('')}concat=n=${segs.length}:v=1:a=${keepAudio ? 1 : 0}` +
+      `[outv]${keepAudio ? '[outa]' : ''}`
+    );
+
+    args.push('-filter_complex', chains.join(';'), '-map', '[outv]');
+    if (keepAudio) args.push('-map', '[outa]');
+    args.push(...videoEncoderArgs(v, outPath));
+    if (keepAudio) args.push('-c:a', container === 'webm' ? 'libopus' : 'aac', '-b:a', a.bitrate || '192k');
+    else args.push('-an');
+    if (MP4_OR_MOV.test(outPath)) args.push('-movflags', '+faststart');
+    return [...args, '-y', outPath];
   }
 
   // Build the ffmpeg argument list for a given export descriptor + output path.
   function buildArgs(opts, outPath) {
+    // Concat has many inputs and no single source range — handled separately.
+    if (opts.kind === 'concat') return buildConcatArgs(opts, outPath);
+
     const ss = hmsToSeconds(opts.start);
     const dur = Math.max(0.001, hmsToSeconds(opts.end) - ss);
     const inSeek = ['-ss', String(ss), '-i', opts.filePath, '-t', String(dur)];
@@ -107,16 +234,7 @@
           args.push('-c:v', 'copy');
         } else {
           if (vf.length) args.push('-vf', vf.join(','));
-          const codec = v.codec || 'libx264';
-          args.push('-c:v', codec);
-          if (isHwEncoder(codec)) {
-            args.push('-b:v', v.bitrate || '8M');
-          } else if (codec === 'libvpx-vp9') {
-            args.push('-b:v', '0', '-crf', String(v.crf != null ? v.crf : 31));
-          } else {
-            args.push('-crf', String(v.crf != null ? v.crf : 23), '-preset', v.preset || 'medium');
-          }
-          if (isHevcEncoder(codec) && MP4_OR_MOV.test(outPath)) args.push('-tag:v', 'hvc1');
+          args.push(...videoEncoderArgs(v, outPath));
         }
 
         if (a.mode === 'remove') args.push('-an');
@@ -133,5 +251,8 @@
     }
   }
 
-  return { buildArgs, outputExtFor, suffixFor, hmsToSeconds, extname, isHwEncoder, isHevcEncoder };
+  return {
+    buildArgs, buildConcatList, outputExtFor, suffixFor, hmsToSeconds, extname,
+    isHwEncoder, isHevcEncoder, even
+  };
 });

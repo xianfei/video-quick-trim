@@ -68,7 +68,8 @@
       const kind = opts.kind || 'lossless';
       const ext = Q.outputExtFor(opts);
       let target = opts.target;
-      if (kind === 'frame' || kind === 'audio' || kind === 'gif') target = 'saveAs';
+      // These produce inherently new files — replacing the source makes no sense.
+      if (['frame', 'audio', 'gif', 'concat'].includes(kind)) target = 'saveAs';
 
       const dir = dirname(opts.filePath);
       const base = stripExt(basename(opts.filePath));
@@ -92,6 +93,14 @@
       const fdir = dirname(finalPath);
       const fbase = stripExt(basename(finalPath));
       const tmpPath = `${fdir}${sep(finalPath)}.${fbase}_qt_tmp_${rnd()}${ext}`;
+
+      // Lossless concat reads its segment list from a file, not argv; Rust
+      // writes it next to the temp output and removes it afterwards.
+      let listFile = null;
+      if (kind === 'concat' && opts.mode === 'copy') {
+        opts.listPath = `${fdir}${sep(finalPath)}.${fbase}_qt_list_${rnd()}.txt`;
+        listFile = { path: opts.listPath, content: Q.buildConcatList(opts) };
+      }
       const args = Q.buildArgs(opts, tmpPath);
       const totalDur = kind === 'frame' ? 0 : (Q.hmsToSeconds(opts.end) - Q.hmsToSeconds(opts.start));
 
@@ -102,7 +111,8 @@
         originalPath: opts.filePath,
         isReplace: target === 'replace',
         totalDur,
-        preserveTimes: !!opts.preserveTimes
+        preserveTimes: !!opts.preserveTimes,
+        listFile
       });
       return { canceled: false, outPath };
     },
