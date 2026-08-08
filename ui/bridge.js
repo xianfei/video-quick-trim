@@ -68,8 +68,9 @@
       const kind = opts.kind || 'lossless';
       const ext = Q.outputExtFor(opts);
       let target = opts.target;
-      // These produce inherently new files — replacing the source makes no sense.
-      if (['frame', 'audio', 'gif', 'concat'].includes(kind)) target = 'saveAs';
+      // Different media always save as; multi-cut remains a video edit and can
+      // replace its single source through the backend's temp-file flow.
+      if (['frame', 'audio', 'gif'].includes(kind)) target = 'saveAs';
 
       const dir = dirname(opts.filePath);
       const base = stripExt(basename(opts.filePath));

@@ -395,10 +395,11 @@ ipcMain.handle('exportClip', async (evt, opts) => {
   let srcTimes = null;
   if (opts.preserveTimes) { try { srcTimes = fs.statSync(filePath); } catch (_) {} }
 
-  // Frame / audio / GIF / concat produce inherently new files — replacing the
-  // source makes no sense, so force "save as" for those.
+  // Frame / audio / GIF produce a different medium, so replacing the source
+  // makes no sense. Multi-cut (concat internally) is still a video edit and may
+  // safely replace its one source through the temp-file path below.
   let target = opts.target;
-  if (['frame', 'audio', 'gif', 'concat'].includes(kind)) target = 'saveAs';
+  if (['frame', 'audio', 'gif'].includes(kind)) target = 'saveAs';
 
   let finalPath;
   if (target === 'saveAs') {

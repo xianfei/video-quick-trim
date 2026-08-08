@@ -751,6 +751,24 @@ fn preserve_file_times(dest: &str, meta: &std::fs::Metadata) {
         let _ = filetime::set_file_mtime(dest, filetime::FileTime::from_system_time(created));
     }
     let _ = filetime::set_file_times(dest, atime, mtime);
+    // filetime intentionally covers atime/mtime only. Windows exposes creation
+    // time separately, so restore the captured FILETIME explicitly (matching
+    // the Electron backend). PowerShell is present on supported Windows hosts;
+    // this remains best-effort like the other timestamp operations.
+    #[cfg(target_os = "windows")]
+    {
+        use std::os::windows::fs::MetadataExt;
+        let created = meta.creation_time();
+        let escaped = dest.replace('\'', "''");
+        let script = format!(
+            "[System.IO.File]::SetCreationTimeUtc('{}', [DateTime]::FromFileTimeUtc({}))",
+            escaped, created
+        );
+        let _ = tool_command("powershell")
+            .args(["-NoProfile", "-NonInteractive", "-Command"])
+            .arg(&script)
+            .status();
+    }
 }
 
 // A scratch file the export needs on disk (currently the lossless-concat

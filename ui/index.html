@@ -34,7 +34,7 @@
         <span id="filename" class="filename">—</span>
       </div>
       <div class="topbar-actions">
-        <button id="clips-btn" class="adv-btn icon-only" title="拼接模式（片段列表）">
+        <button id="clips-btn" class="adv-btn icon-only" title="多段裁剪（剪掉多个区间）">
           <svg viewBox="0 0 18 18" width="16" height="16" aria-hidden="true">
             <rect x="2" y="2.6" width="14" height="3.6" rx="1.2" fill="currentColor" opacity=".5" />
             <rect x="2" y="7.2" width="14" height="3.6" rx="1.2" fill="currentColor" opacity=".78" />
@@ -89,7 +89,7 @@
               </div>
             </div>
 
-            <button id="clip-add" class="clip-add hidden" title="把当前选区加入拼接列表">＋ 加入</button>
+            <button id="clip-add" class="clip-add hidden" title="把当前选区标记为要剪除的区间">＋ 剪除</button>
           </div>
 
           <div class="meta-row">
@@ -117,21 +117,21 @@
         </footer>
       </div>
 
-      <!-- Clip list (拼接模式) -->
+      <!-- Multi-cut list (ranges to remove from the current video) -->
       <aside id="clip-panel" class="clip-panel hidden">
         <div class="cp-head">
-          <span class="cp-title">拼接列表</span>
+          <span class="cp-title">剪除区间</span>
           <span id="cp-count" class="cp-count">0</span>
         </div>
-        <button id="cp-add" class="cp-add">＋ 添加当前片段</button>
+        <button id="cp-add" class="cp-add">＋ 剪除当前选区</button>
         <div id="cp-list" class="cp-list"></div>
         <div id="cp-empty" class="cp-empty">
-          在时间轴上选好一段，点「添加当前片段」加入列表。<br />
-          可以切换到别的视频继续添加，上下拖拽调整顺序。
+          在时间轴上选中不要的部分，点「剪除当前选区」。<br />
+          区间会按时间排序；重叠的区间自动合并。
         </div>
         <div class="cp-foot">
-          <div class="cp-total">总时长 <span id="cp-total">00:00:00.000</span></div>
-          <button id="cp-export" class="btn-primary cp-export">导出拼接视频…</button>
+          <div class="cp-total">剪除 <span id="cp-total">00:00:00.000</span></div>
+          <button id="cp-export" class="btn-primary cp-export">导出裁剪视频…</button>
         </div>
       </aside>
     </div>
@@ -206,25 +206,24 @@
     </div>
   </div>
 
-  <!-- Concat export modal (拼接模式) -->
+  <!-- Multi-cut export modal (implemented with the concat engine) -->
   <div id="concat-modal" class="modal hidden">
     <div class="modal-box">
-      <div class="modal-title">导出拼接视频</div>
+      <div class="modal-title">导出多段裁剪视频</div>
       <div id="cc-summary" class="cc-summary"></div>
 
       <div class="cc-modes">
-        <label class="cc-mode" id="cc-mode-copy-label">
+        <label class="cc-mode">
           <input type="radio" name="cc-mode" id="cc-mode-copy" value="copy" checked />
-          <span class="cc-mode-t">无损拼接</span>
-          <span class="cc-mode-d">流复制，不重新编码，画质零损失、速度极快</span>
+          <span class="cc-mode-t">无损导出</span>
+          <span class="cc-mode-d">流复制，不重新编码；切口会吸附到关键帧</span>
         </label>
         <label class="cc-mode">
           <input type="radio" name="cc-mode" id="cc-mode-encode" value="encode" />
-          <span class="cc-mode-t">重新编码拼接</span>
-          <span class="cc-mode-d">可统一分辨率 / 编码，能合并任意来源</span>
+          <span class="cc-mode-t">精确导出</span>
+          <span class="cc-mode-d">重新编码，实现帧精确的剪除位置</span>
         </label>
       </div>
-      <div id="cc-incompat" class="cc-incompat hidden"></div>
 
       <div class="form-grid" id="cc-encode-opts">
         <label>视频编码</label>
@@ -245,7 +244,7 @@
 
         <label>分辨率</label>
         <select id="cc-res">
-          <option value="">跟随第一个片段</option>
+          <option value="">跟随源视频</option>
           <option value="2160">2160p (4K)</option>
           <option value="1440">1440p (2K)</option>
           <option value="1080">1080p</option>
@@ -254,7 +253,7 @@
 
         <label>帧率</label>
         <select id="cc-fps">
-          <option value="">跟随最高片段</option>
+          <option value="">跟随源视频</option>
           <option value="60">60 fps</option>
           <option value="30">30 fps</option>
           <option value="24">24 fps</option>
@@ -271,7 +270,7 @@
       <div class="form-grid">
         <label>封装格式</label>
         <select id="cc-container">
-          <option value="">跟随源片段</option>
+          <option value="">跟随源视频</option>
           <option value="mp4">MP4</option>
           <option value="mkv">MKV</option>
           <option value="mov">MOV</option>

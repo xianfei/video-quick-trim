@@ -52,7 +52,7 @@
 
   // Default filename suffix for "save as".
   function suffixFor(kind) {
-    const map = { frame: '_frame', audio: '_audio', gif: '', stripAudio: '_noaudio', concat: '_merged' };
+    const map = { frame: '_frame', audio: '_audio', gif: '', stripAudio: '_noaudio', concat: '_trimmed' };
     return kind in map ? map[kind] : '_trimmed';
   }
 
@@ -99,8 +99,8 @@
     return lines.join('\n') + '\n';
   }
 
-  // Stitch several trimmed segments (possibly from different files, with
-  // different codecs / sizes / frame rates) into one video.
+  // Stitch retained segments into one video. The UI currently supplies ranges
+  // from one source video (multi-cut); the builder stays generic and pure.
   //
   // opts.mode 'copy' → concat demuxer, no re-encode (see above). Like every
   // other stream-copy cut, each segment's start snaps to a keyframe.
