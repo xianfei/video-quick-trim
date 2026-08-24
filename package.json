@@ -1,6 +1,6 @@
 {
   "name": "quick-trim",
-  "version": "1.4.0",
+  "version": "1.4.1",
   "description": "极简无损视频裁剪工具 (Quick Trim)",
   "main": "electron/main.js",
   "author": "",
@@ -81,6 +81,7 @@
       }
     ],
     "win": {
+      "icon": "src-tauri/icons/icon.ico",
       "target": [
         "nsis",
         "portable"
@@ -97,10 +98,12 @@
       "artifactName": "${productName}-${version}-portable.${ext}"
     },
     "mac": {
+      "icon": "src-tauri/icons/icon.icns",
       "target": "dmg",
       "category": "public.app-category.video"
     },
     "linux": {
+      "icon": "src-tauri/icons/icon.png",
       "target": "AppImage",
       "category": "AudioVideo"
     }
