@@ -37,7 +37,9 @@ async function test() {
     fs.writeFileSync(sentinel,'keep');
     const invalid = path.join(dir,'invalid.mp4');
     fs.writeFileSync(invalid,'not a video');
-    child = spawn(executable,args,{env,stdio:'ignore'});
+    child = spawn(executable,args,{env,stdio:['ignore','ignore','pipe']});
+    let diagnostic = '';
+    child.stderr.on('data',chunk => { diagnostic = (diagnostic+chunk).slice(-2000); });
     let endpoint;
     for (let i=0;i<300 && !endpoint;i++) {
       if (child.exitCode !== null) throw Error('Desktop process exited '+child.exitCode);
@@ -67,8 +69,31 @@ async function test() {
     }
     const outputDir = path.join(dir,'导出');
     fs.mkdirSync(outputDir);
-    const smokeArgs = [[video,second],outputDir,trim,invalid,Boolean(tauri && process.env.GITHUB_ACTIONS)].map(x=>JSON.stringify(x)).join(',');
-    const report = await evaluate('('+inWindow.toString()+')('+smokeArgs+')');
+    // WebView2 may advertise the app URL while its initial document is being replaced.
+    // Probe readiness from outside the page before scheduling a mutating operation.
+    let ready = false;
+    for (let i=0;i<150 && !ready;i++) {
+      try { ready=await evaluate('document.readyState==="complete" && !!document.getElementById("batch-open") && !!window.api'); }
+      catch(e) { if (!String(e).includes('context was destroyed')) throw e; }
+      if (!ready) await sleep(200);
+    }
+    assert(ready,'desktop document ready');
+    let stage = 'queue and trim';
+    let report;
+    try {
+      if (tauri && process.env.GITHUB_ACTIONS) {
+        stage = 'managed FFmpeg download';
+        await evaluate('window.api.downloadFfmpeg()');
+        assert.equal((await evaluate('window.api.ffmpegInfo()')).source,'downloaded');
+        console.log('Verified managed FFmpeg download');
+      }
+      stage = 'queue and trim';
+      const smokeArgs = [[video,second],outputDir,trim,invalid].map(x=>JSON.stringify(x)).join(',');
+      report = await evaluate('('+inWindow.toString()+')('+smokeArgs+')');
+    } catch(error) {
+      await sleep(500);
+      throw Error(stage+' (app exit '+child.exitCode+'): '+error+' '+diagnostic);
+    }
     assert.equal(report.frames,3);
     assert.notEqual(report.estimate,'—');
     assert.equal(report.outputs.length,2);
@@ -109,17 +134,13 @@ async function test() {
   }
 }
 
-async function inWindow(paths,outputDir,trim,invalid,testDownload) {
+async function inWindow(paths,outputDir,trim,invalid) {
   const wait = async (fn,limit=120000) => {
     const start=Date.now();
     while (!fn()) { if(Date.now()-start>limit) throw Error('Timeout '+fn+' '+document.querySelector('[data-message]')?.textContent); await new Promise(r=>setTimeout(r,60)); }
   };
   function check(ok,message) {if(!ok) throw Error(message);}
   await wait(()=>document.readyState === 'complete' && document.getElementById('batch-open') && window.api);
-  if (testDownload) {
-    await window.api.downloadFfmpeg();
-    check((await window.api.ffmpegInfo()).source==='downloaded','managed Windows FFmpeg download');
-  }
   await window.api.exportClip({filePath:trim,kind:'lossless',start:0,end:1.5,target:'replace'});
   let progressReports=0;
   const unsubscribe=await window.api.onBatchProgress(e=>{
