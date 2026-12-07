@@ -8,7 +8,10 @@ const { promisify } = require('node:util');
 const { createInterface } = require('node:readline');
 const exec = promisify(execFile);
 
-async function controlChild(child, action, ffmpegPath) {
+const processHelper = path.join(path.dirname(require.resolve('ffmpeg-static')), 'qt-process.exe')
+  .replace('app.asar' + path.sep, 'app.asar.unpacked' + path.sep);
+
+async function controlChild(child, action) {
   if (!child || child.exitCode !== null || child.signalCode !== null) return;
   if (action === 'cancel') { child.kill('SIGKILL'); return; }
   if (process.platform !== 'win32') {
@@ -18,7 +21,7 @@ async function controlChild(child, action, ffmpegPath) {
   // The small helper uses a PROCESS_SUSPEND_RESUME handle. No shell startup
   // or runtime compilation in the latency-sensitive pause/resume path.
   try {
-    await exec(path.join(path.dirname(ffmpegPath),'qt-process.exe'),[String(child.pid),action],{windowsHide:true});
+    await exec(processHelper,[String(child.pid),action],{windowsHide:true});
   } catch (error) {
     if (child.exitCode === null && child.signalCode === null) throw error;
   }
@@ -64,11 +67,11 @@ function registerBatch({ipcMain, dialog, BrowserWindow, ffmpegPath, extensions})
     const job = {dir,child:null,canceled:false,paused:false};
     job.onClose = () => {
       job.canceled = true;
-      if (job.child) {
-        job.child.once('close', () => fs.rmSync(dir,{recursive:true,force:true,maxRetries:4}));
-        job.child.kill('SIGKILL');
-      } else fs.rmSync(dir,{recursive:true,force:true,maxRetries:4});
-      tasks.delete(k);
+      if (job.child) job.child.kill('SIGKILL');
+      // The last window may be followed immediately by app exit. Clean up
+      // here while the process is still alive; NTFS can briefly hold the file.
+      try { fs.rmSync(dir,{recursive:true,force:true,maxRetries:8,retryDelay:100}); }
+      finally { tasks.delete(k); }
     };
     owner.once('destroyed',job.onClose);
     tasks.set(k,job);
@@ -78,7 +81,7 @@ function registerBatch({ipcMain, dialog, BrowserWindow, ffmpegPath, extensions})
     const job = task(e.sender,id);
     if (action === 'cancel') job.canceled = true;
     else if (action !== 'pause' && action !== 'resume') throw new Error('未知操作');
-    await controlChild(job.child,action,ffmpegPath);
+    await controlChild(job.child,action);
     job.paused = action === 'pause';
   });
   ipcMain.handle('batchStep', async (e,{id,args}) => {
@@ -104,7 +107,7 @@ function registerBatch({ipcMain, dialog, BrowserWindow, ffmpegPath, extensions})
         child.once('error',reject);
         child.once('close',code => code === 0 ? resolve() : reject(new Error(job.canceled ? '已取消' : errorLog || 'FFmpeg 执行失败')));
       });
-      if (job.paused) await Promise.all([exited,controlChild(child,'pause',ffmpegPath).catch(err=>{child.kill('SIGKILL');throw err;})]);
+      if (job.paused) await Promise.all([exited,controlChild(child,'pause').catch(err=>{child.kill('SIGKILL');throw err;})]);
       else await exited;
       if (job.canceled) throw new Error('已取消');
       return {bytes:fs.statSync(output).size, image:output.endsWith('.png') ? fs.readFileSync(output).toString('base64') : null};

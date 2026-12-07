@@ -14,6 +14,7 @@ async function test() {
   const ffmpeg = require('ffmpeg-static');
   const video = path.join(dir,"山景 Sam's $5.mp4");
   const second = path.join(dir,'另一段.mp4');
+  const trim = path.join(dir,'trim-regression.mp4');
   const sentinel = path.join(dir,"山景 Sam's $5-av1.mp4");
   const server = net.createServer();
   server.listen(0,'127.0.0.1');
@@ -32,6 +33,7 @@ async function test() {
     encode(['-f','lavfi','-i','testsrc2=size=160x96:rate=8','-f','lavfi','-i','sine=frequency=400:sample_rate=48000',
       '-t','18','-c:v','libx264','-preset','ultrafast','-c:a','aac',video]);
     encode(['-i',video,'-t','2','-an','-c:v','copy',second]);
+    fs.copyFileSync(video,trim);
     fs.writeFileSync(sentinel,'keep');
     child = spawn(executable,args,{env,stdio:'ignore'});
     let endpoint;
@@ -63,11 +65,14 @@ async function test() {
     }
     const outputDir = path.join(dir,'导出');
     fs.mkdirSync(outputDir);
-    const report = await evaluate('('+inWindow.toString()+')('+JSON.stringify([video,second])+','+JSON.stringify(outputDir)+')');
+    const smokeArgs = [[video,second],outputDir,trim,Boolean(tauri && process.env.GITHUB_ACTIONS)].map(x=>JSON.stringify(x)).join(',');
+    const report = await evaluate('('+inWindow.toString()+')('+smokeArgs+')');
     assert.equal(report.frames,3);
     assert.notEqual(report.estimate,'—');
     assert.equal(report.outputs.length,2);
     assert.equal(fs.readFileSync(sentinel,'utf8'),'keep');
+    const trimInfo = require('node:child_process').spawnSync(ffmpeg,['-hide_banner','-i',trim],{encoding:'utf8'});
+    assert.match(trimInfo.stderr,/Duration: 00:00:0[12]\./);
     for(const output of report.outputs) {
       assert(fs.statSync(output).size>100);
       encode(['-i',output,'-map','0:v:0','-frames:v','1','-f','null','-']);
@@ -102,13 +107,22 @@ async function test() {
   }
 }
 
-async function inWindow(paths,outputDir) {
+async function inWindow(paths,outputDir,trim,testDownload) {
   const wait = async (fn,limit=120000) => {
     const start=Date.now();
     while (!fn()) { if(Date.now()-start>limit) throw Error('Timeout '+fn+' '+document.querySelector('[data-message]')?.textContent); await new Promise(r=>setTimeout(r,60)); }
   };
   function check(ok,message) {if(!ok) throw Error(message);}
   await wait(()=>document.readyState === 'complete' && document.getElementById('batch-open') && window.api);
+  if (testDownload) {
+    await window.api.downloadFfmpeg();
+    check((await window.api.ffmpegInfo()).source==='downloaded','managed Windows FFmpeg download');
+  }
+  await window.api.exportClip({filePath:trim,kind:'lossless',start:0,end:1.5,target:'replace'});
+  let progressReports=0;
+  const unsubscribe=await window.api.onBatchProgress(e=>{
+    if (Number(e.stats.out_time_us)>0 && Number(e.stats.total_size)>0) progressReports++;
+  });
   document.getElementById('batch-open').click();
   const ui=document.querySelector('qt-batch');
   const el=s=>ui.querySelector(s);
@@ -165,6 +179,8 @@ async function inWindow(paths,outputDir) {
     check(ui.jobs[0].output,'variant '+encoder+' '+ui.jobs[0].error);
     report.variants.push({codec,output:ui.jobs[0].output});
   }
+  check(progressReports>0,'native encoder progress never arrived');
+  unsubscribe();
   return report;
 }
 test().catch(e=>{console.error(e);process.exitCode=1;});

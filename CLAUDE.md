@@ -21,7 +21,7 @@ npm run tauri:build         # package (.dmg / nsis .exe / .AppImage)
 cd src-tauri && cargo check # fast type-check of the Rust backend
 ```
 
-There is **no automated test suite**. Verify changes by running the app and observing behavior (load a video, scrub, export). For quick Rust feedback use `cargo check` in `src-tauri/`. ffmpeg-arg logic can be checked headlessly by running the exact arg arrays through the bundled binary (`node_modules/ffmpeg-static/ffmpeg`).
+Run the desktop batch end-to-end test with `node tests/batch-smoke.cjs electron` (Node 22+, npm dependencies installed). CI also runs it inside the packaged Electron application on macOS/Windows and the Tauri WebView2 application on Windows. Verify trimming changes by loading a video, scrubbing, and exporting. For quick Rust feedback use `cargo check` in `src-tauri/`. ffmpeg-arg logic can be checked headlessly by running the exact arg arrays through the bundled binary (`node_modules/ffmpeg-static/ffmpeg`).
 
 ## Architecture: one UI, two backends, joined by `window.api`
 
@@ -75,6 +75,12 @@ Note the export flow differs by backend: in Electron, `exportClip(opts)` is one 
 - **多段裁剪** (the list icon left of ⋯) records chronological ranges to remove from the currently open video. Ranges are source-bound, sorted automatically, and overlaps are merged; the renderer inverts them into retained segments for the existing `concat` export kind. `buildArgs` hands those retained ranges to `buildConcatArgs`, and `start: 0 / end: <retained total>` drives progress. Like ordinary trimming it supports replace/save-as and the preserve-file-times setting.
   - `mode: 'copy'` — the **concat demuxer**, no re-encode. Its retained-segment list must be a **file, not argv**, so `export-args.js` emits the text (`buildConcatList`, kept pure) and each backend writes it to a temp file and passes the path back as `opts.listPath` — Electron in `exportClip` (removed in a `finally`), Tauri via `run_export`'s `listFile` param (removed by a `Drop` guard). Backslashes are escape characters in the list parser, so Windows paths use forward slashes. Cuts snap to keyframes like any stream copy.
   - `mode: 'encode'` — the **concat filter**, used for frame-accurate cut points. Retained segments are decoded, normalized to the source geometry/fps defaults, and re-encoded. The builder remains capable of silence fillers for audio-less inputs even though the UI supplies only one source.
+
+## Batch transcoding
+
+`ui/batch.js` owns queue state, timing and the comparison view. `ui/batch-engine.js` drives one real encoder operation at a time using `window.api.batch*`. Keep FFmpeg arguments in `ui/export-args.js` so copyable commands, sampling and full exports match. `electron/batch.js` and `src-tauri/src/batch.rs` own native children and temporary directories per window. Completed files publish without overwriting existing names.
+
+Windows Electron setup installs a checksum-pinned full FFmpeg build when the standard dependency lacks SVT-AV1. It also compiles the small pause/resume helper, both distributed in the unpacked dependency directory. Tauri's explicit Windows download uses the same release manifest at `assets/windows-ffmpeg.json`.
 
 ## CI
 

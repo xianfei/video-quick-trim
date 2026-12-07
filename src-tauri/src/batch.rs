@@ -42,7 +42,11 @@ impl Tasks {
             process.canceled = true;
             if let Some(child) = process.child.as_mut() {
                 let _ = child.kill();
+                let _ = child.wait();
             }
+            // The last window may terminate the application before the
+            // blocking worker releases its final TempDir reference.
+            let _ = fs::remove_dir_all(task.dir.path());
             false
         });
     }
