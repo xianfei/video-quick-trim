@@ -11,6 +11,11 @@ const release = require('../assets/windows-ffmpeg.json');
 async function prepare() {
   if (process.platform !== 'win32') return;
   const binary = require('ffmpeg-static');
+  const framework = path.join(process.env.SystemRoot,'Microsoft.NET');
+  const compiler = ['Framework64','Framework'].map(d => path.join(framework,d,'v4.0.30319','csc.exe')).find(fs.existsSync);
+  if (!compiler) throw Error('The Windows .NET Framework C# compiler is required to package process control.');
+  execFileSync(compiler,['/nologo','/optimize+','/target:exe',
+    '/out:'+path.join(path.dirname(binary),'qt-process.exe'),path.join(__dirname,'windows-process-control.cs')],{windowsHide:true});
   const list = execFileSync(binary,['-hide_banner','-encoders'],{encoding:'utf8',windowsHide:true});
   if (/\blibsvtav1\b/.test(list)) return;
   const dir = fs.mkdtempSync(path.join(os.tmpdir(),'quick-trim-ffmpeg-'));

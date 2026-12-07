@@ -38,7 +38,6 @@
     }
 
     hide() {
-
       this.hidden = true;
     }
 
@@ -50,7 +49,7 @@
         <header class="bt-bar" data-tauri-drag-region>
           <strong class="bt-brand" data-tauri-drag-region><i aria-hidden="true"></i>Quick Trim</strong>
           <span class="bt-slash">/</span><span data-tauri-drag-region>批量转码</span>
-          <div class="bt-bar-end"><span class="bt-demo">本地处理</span><button data-back>返回首页</button></div>
+          <div class="bt-bar-end"><span class="bt-demo">本地处理</span><button data-tools hidden>选择 FFmpeg…</button><button data-back>返回首页</button></div>
         </header>
         <div class="bt-body">
           <main class="bt-main">
@@ -131,6 +130,11 @@
       const back = this.el('[data-back]');
       back.hidden = !document.getElementById('batch-open');
       back.onclick = () => { this.hide(); this.dispatchEvent(new Event('batch-close')); };
+      this.el('[data-tools]').onclick = async () => {
+        try {
+          if (await window.api.pickAndSetFfmpeg()) { this.clearProgress(); await this.loadEncoders(); }
+        } catch (e) { this.notify(String(e)); }
+      };
       this.el('[data-reset]').onclick = () => this.reset();
       this.el('[data-form]').oninput = (event) => {
         if (!event.target.name) return;
@@ -247,12 +251,16 @@
         const supported = new Set(list.split(/\r?\n/).map(l => l.trim().split(/\s+/)[1]));
         const codec = this.field('codec');
         for (const option of codec.options) option.disabled = !supported.has(option.value);
-        if (codec.selectedOptions[0]?.disabled) {
+        if (!this.custom && supported.has('libsvtav1') && codec.value !== 'libsvtav1') {
+          codec.value = 'libsvtav1'; this.configureCodec(); this.clearProgress();
+        }
+        if (!codec.value || codec.selectedOptions[0]?.disabled) {
           codec.selectedIndex = Array.from(codec.options).findIndex(o => !o.disabled);
           if (codec.value) { this.configureCodec(); this.clearProgress(); }
         }
         this.ready = Boolean(codec.value);
         if (!this.ready) this.notify('当前 FFmpeg 缺少支持的视频编码器。');
+        else if (!supported.has('libsvtav1')) this.notify('此 FFmpeg 缺少 SVT-AV1，已列出可用编码器。');
       } catch (e) { this.ready = false; this.notify('读取 FFmpeg 编码器失败：' + e); }
       this.render();
     }
@@ -311,6 +319,7 @@
       if (this.busy || !this.ready || !this.valid() || !jobs.length) return;
       this.busy = mode;
       this.stopping = false;
+      this.hold = false;
       this.paused = false;
       this.notify('');
       const failures = [];
@@ -320,6 +329,12 @@
         await this.progressReady;
         if (this.progressError) throw new Error(this.progressError);
         for (const job of jobs) {
+          if (this.hold && !this.stopping) {
+            this.paused = true;
+            await new Promise(resolve => { this.releaseHold = resolve; this.renderQueue(); });
+            this.releaseHold = null;
+            this.paused = false;
+          }
           if (this.stopping) break;
           this.active = job;
           const trial = mode === 'sample';
@@ -402,8 +417,16 @@
     }
 
     async control(action) {
+      if (this.controlling) return;
+      if (this.releaseHold) {
+        this.stopping = action === 'cancel';
+        this.hold = false;
+        this.releaseHold();
+        return;
+      }
       const op = this.operation;
-      if (!op || this.controlling) return;
+      if (!op) return;
+      this.hold = action === 'pause';
       this.controlling = true;
       if (action === 'cancel') this.stopping = true;
       this.renderQueue();
@@ -418,7 +441,12 @@
           this.clockStart = performance.now();
           this.paused = false;
         }
-      } catch (e) { if (this.operation === op && !op.finished) this.notify('控制任务失败：' + e); }
+      } catch (e) {
+        if (this.operation === op && !op.finished) {
+          this.hold = this.paused;
+          this.notify('控制任务失败：' + e);
+        }
+      }
       finally { this.controlling = false; this.renderQueue(); }
     }
 
@@ -557,6 +585,8 @@
       this.el('[data-trial]').disabled = !(canTrial && this.previewJob?.duration && !this.previewJob.invalid);
       this.el('[data-trial-all]').disabled = !(canTrial && this.jobs.some(j=> j.duration && !j.invalid));
       this.el('[data-back]').disabled = running;
+      this.el('[data-tools]').hidden = !window.api?.pickAndSetFfmpeg;
+      this.el('[data-tools]').disabled = running;
       this.el('[data-folder]').disabled = running || !this.desktop;
       this.el('[data-origin]').hidden = !this.outputDir;
       this.el('[data-origin]').disabled = running;
@@ -628,11 +658,11 @@
       this.el('[data-live]').textContent = encoding && active?.rate ? active.rate.toFixed(2) + ' Mbps' : '—';
       this.el('[data-velocity]').textContent = encoding && active?.speed ? active.speed.toFixed(2) + '×' : '—';
       const runnable = this.jobs.some(j=>!j.output && !j.invalid) && !this.jobs.some(j=>j.probing);
-      this.el('[data-run]').disabled = running ? this.controlling || this.stopping || this.busy === 'sample' || !this.operation :
+      this.el('[data-run]').disabled = running ? this.controlling || this.stopping || this.busy === 'sample' || !(this.operation || this.releaseHold) :
         !this.ready || !this.valid() || !runnable;
       this.el('[data-run]').textContent = running ? this.paused ? '▶ 继续转码' : 'Ⅱ 暂停转码' : done ? '转码完成' : '▶ 开始转码';
       this.el('[data-cancel]').hidden = !running;
-      this.el('[data-cancel]').disabled = this.controlling || this.stopping || !this.operation;
+      this.el('[data-cancel]').disabled = this.controlling || this.stopping || !(this.operation || this.releaseHold);
     }
   }
   customElements.define('qt-batch', BatchWorkbench);

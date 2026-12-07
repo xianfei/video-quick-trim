@@ -131,7 +131,14 @@ jobs:
 
       - name: Exercise Windows WebView2 batch workflow
         if: runner.os == 'Windows'
-        run: node tests/batch-smoke.cjs tauri src-tauri/target/release/quick-trim.exe
+        shell: pwsh
+        run: |
+          # WebView2 exposes its local debugging port for non-elevated clients.
+          # Hosted Windows jobs otherwise launch the desktop app as administrator.
+          choco install gsudo --yes --no-progress
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          gsudo --integrity Medium node tests/batch-smoke.cjs tauri src-tauri/target/release/quick-trim.exe
+          exit $LASTEXITCODE
 
       - name: Prefix bundles with "tauri-" (+ Windows portable exe)
         shell: bash

@@ -95,6 +95,7 @@ async function test() {
       const closed=once(child,'exit').catch(()=>{});
       child.kill();
       await Promise.race([closed,sleep(2000)]);
+      if(child.exitCode===null && child.signalCode===null) { child.kill('SIGKILL'); await closed; }
     }
     // WebView2/Chromium occasionally holds its profile lock beyond parent exit.
     try { fs.rmSync(dir,{recursive:true,force:true,maxRetries:8,retryDelay:200}); } catch(e) { console.warn(e.message); }
@@ -129,15 +130,21 @@ async function inWindow(paths,outputDir) {
   check(el('[data-output]').src===frames[2].encoded,'frame pair did not change');
   el('[data-zoom]').click();
   check(el('.bt-frame').classList.contains('zoom'),'zoom failed');
+  // Keep the first encode alive long enough to exercise native suspension
+  // even on fast Windows runners. Cancel it, then restore source resolution.
+  el('[name=resize]').value='1080';
+  el('[name=resize]').dispatchEvent(new Event('input',{bubbles:true}));
   el('[data-run]').click();await wait(()=>ui.operation && !el('[data-run]').disabled);
   el('[data-run]').click();await wait(()=>ui.paused || !ui.busy);
-  check(ui.paused,'pause did not reach encoder');
+  check(ui.paused,'pause failed: '+el('[data-message]').textContent+' / '+ui.jobs.map(j=>j.error));
   const elapsed=ui.active.elapsed;
   await new Promise(r=>setTimeout(r,650));
   check(ui.active.elapsed===elapsed,'pause clock advanced');
   el('[data-run]').click();await wait(()=>!ui.paused);
   el('[data-cancel]').click();await wait(()=>!ui.busy);
   check(!ui.jobs.some(j=>j.output),'cancel published output');
+  el('[name=resize]').value='source';
+  el('[name=resize]').dispatchEvent(new Event('input',{bubbles:true}));
   el('[data-run]').click();await wait(()=>ui.jobs[0].speed>0 || !ui.busy);
   await wait(()=>!ui.busy);
   check(ui.jobs.every(j=>j.output),'export failure '+ui.jobs.map(j=>j.error));

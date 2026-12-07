@@ -8,17 +8,20 @@ const { promisify } = require('node:util');
 const { createInterface } = require('node:readline');
 const exec = promisify(execFile);
 
-async function controlChild(child, action) {
+async function controlChild(child, action, ffmpegPath) {
   if (!child || child.exitCode !== null || child.signalCode !== null) return;
   if (action === 'cancel') { child.kill('SIGKILL'); return; }
   if (process.platform !== 'win32') {
     process.kill(child.pid, action === 'pause' ? 'SIGSTOP' : 'SIGCONT');
     return;
   }
-  // Windows has no SIGSTOP/SIGCONT. Operate on the FFmpeg process handle.
-  const method = action === 'pause' ? 'NtSuspendProcess' : 'NtResumeProcess';
-  const script = `$ErrorActionPreference='Stop'; Add-Type -Name Native -Namespace QT -MemberDefinition '[DllImport("ntdll.dll")] public static extern int ${method}(IntPtr process);'; $p=Get-Process -Id ${Number(child.pid)}; if ([QT.Native]::${method}($p.Handle) -ne 0) {throw 'FFmpeg process control failed'}`;
-  await exec('powershell.exe', ['-NoProfile','-NonInteractive','-EncodedCommand', Buffer.from(script,'utf16le').toString('base64')], { windowsHide: true });
+  // The small helper uses a PROCESS_SUSPEND_RESUME handle. No shell startup
+  // or runtime compilation in the latency-sensitive pause/resume path.
+  try {
+    await exec(path.join(path.dirname(ffmpegPath),'qt-process.exe'),[String(child.pid),action],{windowsHide:true});
+  } catch (error) {
+    if (child.exitCode === null && child.signalCode === null) throw error;
+  }
 }
 
 function publish(output, requested) {
@@ -75,7 +78,7 @@ function registerBatch({ipcMain, dialog, BrowserWindow, ffmpegPath, extensions})
     const job = task(e.sender,id);
     if (action === 'cancel') job.canceled = true;
     else if (action !== 'pause' && action !== 'resume') throw new Error('未知操作');
-    await controlChild(job.child,action);
+    await controlChild(job.child,action,ffmpegPath);
     job.paused = action === 'pause';
   });
   ipcMain.handle('batchStep', async (e,{id,args}) => {
@@ -101,7 +104,7 @@ function registerBatch({ipcMain, dialog, BrowserWindow, ffmpegPath, extensions})
         child.once('error',reject);
         child.once('close',code => code === 0 ? resolve() : reject(new Error(job.canceled ? '已取消' : errorLog || 'FFmpeg 执行失败')));
       });
-      if (job.paused) await Promise.all([exited,controlChild(child,'pause').catch(err=>{child.kill('SIGKILL');throw err;})]);
+      if (job.paused) await Promise.all([exited,controlChild(child,'pause',ffmpegPath).catch(err=>{child.kill('SIGKILL');throw err;})]);
       else await exited;
       if (job.canceled) throw new Error('已取消');
       return {bytes:fs.statSync(output).size, image:output.endsWith('.png') ? fs.readFileSync(output).toString('base64') : null};
