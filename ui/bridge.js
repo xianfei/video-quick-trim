@@ -47,6 +47,13 @@
     whenReady: () => mediaReady,
     toMediaSrc: (p) => MEDIA_BASE + encodeURIComponent(p),
 
+    batchFiles: () => invoke('batch_files'),
+    batchCodecs: () => invoke('batch_codecs'),
+    batchBegin: opts => invoke('batch_begin', opts),
+    batchStep: opts => invoke('batch_step', opts),
+    batchEnd: opts => invoke('batch_end', opts),
+    batchControl: opts => invoke('batch_control', opts),
+    onBatchProgress: cb => listen('batch-progress', e => cb(e.payload)),
     probe: (filePath) => invoke('probe', { path: filePath }),
 
     hwEncoders: () => invoke('hw_encoders'),
@@ -151,8 +158,8 @@
       listen('tauri://drag-leave', () => onLeave());
       listen('tauri://drag-drop', (e) => {
         onLeave();
-        const p = e.payload && e.payload.paths && e.payload.paths[0];
-        if (p) onDrop(p);
+        const paths = e.payload?.paths || [];
+        if (paths.length) onDrop(paths[0], paths);
       });
     }
   };

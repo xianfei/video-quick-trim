@@ -16,6 +16,7 @@ function unpacked(p) {
   return p ? p.replace('app.asar', 'app.asar.unpacked') : p;
 }
 const ffmpegPath = unpacked(require('ffmpeg-static'));
+require('./batch').registerBatch({ipcMain, dialog, BrowserWindow, ffmpegPath, extensions: [...VIDEO_EXTS, 'm2ts', 'mpg', 'mpeg', 'mxf']});
 // Metadata (duration/resolution/codecs) is read from `ffmpeg -i` output, so we
 // ship only ffmpeg — no separate ffprobe binary to bundle.
 
@@ -179,7 +180,7 @@ function ffmpegProbe(filePath) {
   });
 }
 
-ipcMain.handle('probe', async (_evt, filePath) => parseFfmpegInfo(await ffmpegProbe(filePath), filePath));
+ipcMain.handle('probe', async (_evt, filePath) => ({...parseFfmpegInfo(await ffmpegProbe(filePath), filePath), size: (await fs.promises.stat(filePath)).size}));
 
 // ---- IPC: thumbnails --------------------------------------------------------
 

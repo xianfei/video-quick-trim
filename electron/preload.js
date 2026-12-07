@@ -15,6 +15,17 @@ contextBridge.exposeInMainWorld('api', {
     return 'file://' + enc(s.startsWith('/') ? s : '/' + s);  // POSIX or Windows drive
   },
 
+  batchFiles: () => ipcRenderer.invoke('batchFiles'),
+  batchCodecs: () => ipcRenderer.invoke('batchCodecs'),
+  batchBegin: opts => ipcRenderer.invoke('batchBegin', opts),
+  batchStep: opts => ipcRenderer.invoke('batchStep', opts),
+  batchEnd: opts => ipcRenderer.invoke('batchEnd', opts),
+  batchControl: opts => ipcRenderer.invoke('batchControl', opts),
+  onBatchProgress: async cb => {
+    const fn = (_, payload) => cb(payload);
+    ipcRenderer.on('batch-progress',fn);
+    return () => ipcRenderer.removeListener('batch-progress',fn);
+  },
   probe: (filePath) => ipcRenderer.invoke('probe', filePath),
   hwEncoders: () => ipcRenderer.invoke('hwEncoders'),
   thumbnails: (opts) => ipcRenderer.invoke('thumbnails', opts),
@@ -55,8 +66,8 @@ contextBridge.exposeInMainWorld('api', {
       e.preventDefault();
       depth = 0;
       onLeave();
-      const f = e.dataTransfer && e.dataTransfer.files && e.dataTransfer.files[0];
-      if (f) onDrop(webUtils.getPathForFile(f));
+      const paths = Array.from(e.dataTransfer?.files || [], (file) => webUtils.getPathForFile(file));
+      if (paths.length) onDrop(paths[0], paths);
     });
   }
 });

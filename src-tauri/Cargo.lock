@@ -2628,17 +2628,19 @@ dependencies = [
 
 [[package]]
 name = "quick-trim"
-version = "1.4.1"
+version = "1.5.0"
 dependencies = [
  "base64 0.22.1",
  "ffmpeg-sidecar",
  "filetime",
+ "libc",
  "serde",
  "serde_json",
  "tauri",
  "tauri-build",
  "tauri-plugin-dialog",
  "tauri-plugin-single-instance",
+ "tempfile",
  "tiny_http",
  "ureq 2.12.1",
  "which",

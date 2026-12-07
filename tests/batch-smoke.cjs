@@ -1,0 +1,131 @@
+// End-to-end test against a real desktop window (Chromium or Windows WebView2).
+// Node 22+, uses the native bridge, packaged FFmpeg and the normal queue controls.
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const os = require('node:os');
+const net = require('node:net');
+const { spawn, execFileSync } = require('node:child_process');
+const { once } = require('node:events');
+const { setTimeout: sleep } = require('node:timers/promises');
+
+async function test() {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(),'qt-smoke-'));
+  const ffmpeg = require('ffmpeg-static');
+  const video = path.join(dir,"山景 Sam's $5.mp4");
+  const second = path.join(dir,'另一段.mp4');
+  const sentinel = path.join(dir,"山景 Sam's $5-av1.mp4");
+  const server = net.createServer();
+  server.listen(0,'127.0.0.1');
+  await once(server,'listening');
+  const port = server.address().port;
+  await new Promise(resolve => server.close(resolve));
+  const tauri = process.argv[2] === 'tauri';
+  const executable = process.argv[3] || require('electron');
+  const profile = path.join(dir,'profile');
+  const args = tauri ? [] : ['--remote-debugging-port='+port,'--user-data-dir='+profile,...(process.env.QT_PACKAGED ? [] : ['.'])];
+  const env = {...process.env,PATH:path.dirname(ffmpeg)+path.delimiter+process.env.PATH,
+    WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS:'--remote-debugging-port='+port, WEBVIEW2_USER_DATA_FOLDER:profile};
+  const encode = args => execFileSync(ffmpeg,['-v','error','-nostdin',...args],{timeout:90000,windowsHide:true});
+  let child,ws;
+  try {
+    encode(['-f','lavfi','-i','testsrc2=size=320x180:rate=12','-f','lavfi','-i','sine=frequency=400:sample_rate=48000',
+      '-t','18','-c:v','libx264','-preset','ultrafast','-c:a','aac',video]);
+    encode(['-i',video,'-t','2','-an','-c:v','copy',second]);
+    fs.writeFileSync(sentinel,'keep');
+    child = spawn(executable,args,{env,stdio:'ignore'});
+    let endpoint;
+    for (let i=0;i<300 && !endpoint;i++) {
+      if (child.exitCode !== null) throw Error('Desktop process exited '+child.exitCode);
+      try {
+        const pages = await (await fetch('http://127.0.0.1:'+port+'/json/list')).json();
+        endpoint = pages.find(p=>p.type==='page' && p.url.includes('index.html'))?.webSocketDebuggerUrl;
+        if (!endpoint && tauri) endpoint=pages.find(p=>p.type==='page' && /tauri\.(localhost)|tauri:\/\//.test(p.url))?.webSocketDebuggerUrl;
+      } catch {}
+      if (!endpoint) await sleep(200);
+    }
+    assert(endpoint,'desktop window debugging endpoint');
+    ws = new WebSocket(endpoint); await once(ws,'open');
+    let seq=0;
+    async function evaluate(expression) {
+      const id=++seq;
+      return new Promise((resolve,reject)=>{
+        const timer=setTimeout(()=>{ws.removeEventListener('message',reply);reject(Error('Timed out: '+expression.slice(0,120)));},180000);
+        function reply(event) {
+          const msg=JSON.parse(event.data); if(msg.id!==id) return;
+          clearTimeout(timer); ws.removeEventListener('message',reply);
+          if(msg.error || msg.result.exceptionDetails) reject(Error(JSON.stringify(msg.error||msg.result.exceptionDetails)));
+          else resolve(msg.result.result.value);
+        }
+        ws.addEventListener('message',reply);
+        ws.send(JSON.stringify({id,method:'Runtime.evaluate',params:{expression,awaitPromise:true,returnByValue:true}}));
+      });
+    }
+    const report = await evaluate('('+inWindow.toString()+')('+JSON.stringify([video,second])+')');
+    assert.equal(report.frames,3);
+    assert.notEqual(report.estimate,'—');
+    assert.equal(report.outputs.length,2);
+    assert.equal(fs.readFileSync(sentinel,'utf8'),'keep');
+    for(const output of report.outputs) {
+      assert(fs.statSync(output).size>100);
+      encode(['-i',output,'-map','0:v:0','-frames:v','1','-f','null','-']);
+    }
+    assert.match(report.outputs[0],/ \(2\)\.mp4$/);
+    assert.equal(fs.readdirSync(dir).filter(x=>x.startsWith('.quick-trim-')).length,0);
+    console.log('Desktop batch workflow passed:',JSON.stringify(report));
+  } finally {
+    if(ws) ws.close();
+    if(child && child.exitCode===null) {
+      const closed=once(child,'exit').catch(()=>{});
+      child.kill();
+      await Promise.race([closed,sleep(2000)]);
+    }
+    // WebView2/Chromium occasionally holds its profile lock beyond parent exit.
+    try { fs.rmSync(dir,{recursive:true,force:true,maxRetries:8,retryDelay:200}); } catch(e) { console.warn(e.message); }
+  }
+}
+
+async function inWindow(paths) {
+  const wait = async (fn,limit=120000) => {
+    const start=Date.now();
+    while (!fn()) { if(Date.now()-start>limit) throw Error('Timeout '+fn+' '+document.querySelector('[data-message]')?.textContent); await new Promise(r=>setTimeout(r,60)); }
+  };
+  function check(ok,message) {if(!ok) throw Error(message);}
+  await wait(()=>document.readyState === 'complete' && document.getElementById('batch-open') && window.api);
+  document.getElementById('batch-open').click();
+  const ui=document.querySelector('qt-batch');
+  const el=s=>ui.querySelector(s);
+  await wait(()=>ui.ready);
+  await ui.addPaths(paths);
+  check(ui.jobs.every(j=>j.duration>0 && !j.invalid),'input probe failed '+JSON.stringify(ui.jobs.map(j=>j.error)));
+  check(el('[name=codec]').value==='libsvtav1','missing SVT-AV1');
+  el('.bt-advanced').open=true;
+  check(el('[data-command]').textContent.includes('tune=0'),'preview did not reflect default');
+  el('[name=performance]').value='light';
+  el('[name=performance]').dispatchEvent(new Event('input',{bubbles:true}));
+  check(el('[data-command]').textContent.includes('lp=1'),'CPU policy missing');
+  el('[data-trial-all]').click();await wait(()=>!ui.busy);
+  const frames=ui.jobs[0].trial?.frames;
+  check(frames?.length===3,'sample failure '+ui.jobs[0].trialError);
+  await wait(()=>el('[data-original]').naturalWidth>0 && el('[data-output]').naturalWidth>0);
+  const estimate=el('[data-size]').textContent;
+  el('[data-sample]').selectedIndex=2;el('[data-sample]').dispatchEvent(new Event('change'));
+  check(el('[data-output]').src===frames[2].encoded,'frame pair did not change');
+  el('[data-zoom]').click();
+  check(el('.bt-frame').classList.contains('zoom'),'zoom failed');
+  el('[data-run]').click();await wait(()=>ui.operation && !el('[data-run]').disabled);
+  el('[data-run]').click();await wait(()=>ui.paused || !ui.busy);
+  check(ui.paused,'pause did not reach encoder');
+  const elapsed=ui.active.elapsed;
+  await new Promise(r=>setTimeout(r,650));
+  check(ui.active.elapsed===elapsed,'pause clock advanced');
+  el('[data-run]').click();await wait(()=>!ui.paused);
+  el('[data-cancel]').click();await wait(()=>!ui.busy);
+  check(!ui.jobs.some(j=>j.output),'cancel published output');
+  el('[data-run]').click();await wait(()=>ui.jobs[0].speed>0 || !ui.busy);
+  await wait(()=>!ui.busy);
+  check(ui.jobs.every(j=>j.output),'export failure '+ui.jobs.map(j=>j.error));
+  check(el('[data-percent]').textContent==='100%' && el('[data-total-eta]').textContent==='0:00','completion metrics');
+  return {frames:frames.length,estimate,outputs:ui.jobs.map(j=>j.output),elapsed:ui.jobs.map(j=>j.elapsed)};
+}
+test().catch(e=>{console.error(e);process.exitCode=1;});

@@ -110,6 +110,7 @@ async function loadVideo(p, autoplay = settings.autoplay) {
     video.load();
     setCaptureSource(p); // hidden decoder that feeds the fine-tune loupe's neighbour frames
 
+    batch.hide();
     dropzone.classList.add('hidden');
     editor.classList.remove('hidden');
     hidePreviewFallback();
@@ -468,6 +469,15 @@ window.addEventListener('keydown', (e) => {
 window.addEventListener('resize', () => { renderSelection(); updatePlayhead(); });
 
 // ---------- open / drop ----------
+const batch = document.querySelector('qt-batch');
+$('batch-open').addEventListener('click', () => {
+  dropzone.classList.add('hidden');
+  batch.show();
+});
+batch.addEventListener('batch-close', () => {
+  dropzone.classList.remove('hidden');
+  $('batch-open').focus();
+});
 $('open-btn').addEventListener('click', openFile);
 $('close-btn').addEventListener('click', () => {
   video.pause();
@@ -489,7 +499,11 @@ async function openFile() {
 if (window.api.onFileDrop) window.api.onFileDrop({
   onEnter: () => dropzone.classList.add('dragover'),
   onLeave: () => dropzone.classList.remove('dragover'),
-  onDrop: (p) => { dropzone.classList.remove('dragover'); if (p) loadVideo(p); }
+  onDrop: (p, paths) => {
+    dropzone.classList.remove('dragover');
+    if (!batch.hidden) batch.addPaths(paths || [p]);
+    else if (p) loadVideo(p);
+  }
 });
 
 // Load a file the app was launched/opened with (double-click, "Open With").

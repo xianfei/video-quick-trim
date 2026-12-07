@@ -42,6 +42,7 @@
       case 'audio': return { mp3: '.mp3', m4a: '.m4a', aac: '.m4a', wav: '.wav', flac: '.flac' }[opts.audioFormat || 'mp3'];
       case 'gif': return '.gif';
       case 'concat':
+      case 'batch':
       case 'reencode': return '.' + (opts.container || 'mp4');
       case 'precise': return MP4_LIKE.test(srcExt) ? srcExt : '.mp4';
       case 'stripAudio':
@@ -176,8 +177,71 @@
     return [...args, '-y', outPath];
   }
 
+  function batchOutputPath(opts) {
+    const suffix = { libsvtav1: 'av1', 'libaom-av1': 'av1', libx265: 'hevc', libx264: 'h264' };
+    const path = opts.filePath;
+    return path.slice(0, path.length - extname(path).length) + '-' + suffix[opts.video.codec] + outputExtFor(opts);
+  }
+
+  function buildBatchArgs(opts, outPath) {
+    const v = opts.video;
+    const a = opts.audio;
+    const svt = v.codec === 'libsvtav1';
+    const aom = v.codec === 'libaom-av1';
+    const args = [];
+    if (opts.sample) args.push('-ss', String(opts.sample.start));
+    args.push('-i', opts.filePath);
+    if (opts.sample) args.push('-t', String(opts.sample.duration));
+    args.push('-map', '0:V:0');
+    if (a.mode !== 'remove') args.push('-map', '0:a:0?');
+    args.push('-c:v', v.codec, aom ? '-cpu-used' : '-preset', v.preset);
+    if (v.bitrate) args.push('-b:v', v.bitrate);
+    else {
+      args.push('-crf', v.crf);
+      if (aom) args.push('-b:v', '0');
+    }
+    args.push('-pix_fmt', v.pixelFormat);
+    if (svt || aom) args.push('-profile:v', svt ? 'main' : '0');
+    if (svt) args.push('-svtav1-params', v.parallelism ? 'tune=0:lp=' + v.parallelism : 'tune=0');
+    else if (v.parallelism) {
+      args.push('-threads:v', String(v.parallelism));
+      if (v.codec === 'libx265') args.push('-x265-params', 'pools=' + v.parallelism);
+    }
+    args.push('-g', v.gop);
+    if (MP4_OR_MOV.test(outPath)) {
+      if (svt || aom) args.push('-tag:v', 'av01');
+      else if (isHevcEncoder(v.codec)) args.push('-tag:v', 'hvc1');
+    }
+    if (v.scaleH) args.push('-vf', 'scale=-2:' + v.scaleH);
+    else if (opts.oddDimensions) args.push('-vf', 'pad=ceil(iw/2)*2:ceil(ih/2)*2');
+    if (v.fps) args.push('-r', String(v.fps));
+    if (a.mode === 'remove') args.push('-an');
+    else args.push('-c:a', 'aac', '-profile:a', 'aac_low', '-b:a', a.bitrate, '-ac', '2', '-ar', '48000');
+    args.push('-sn', '-dn');
+    if (MP4_OR_MOV.test(outPath)) args.push('-movflags', '+faststart');
+    return [...args, outPath];
+  }
+
+  function trialRanges(duration) {
+    if (!Number.isFinite(duration) || duration <= 0) throw new Error('需要已知的视频时长');
+    if (duration <= 15) return [{start: 0, duration}];
+    const span = duration - 5;
+    const margin = Math.min(span * 0.1, (duration - 15) / 2);
+    return [margin, span / 2, span - margin].map(start => ({start, duration: 5}));
+  }
+
+  function comparisonFrame(input, seconds, output) {
+    return ['-ss', String(seconds), '-i', input, '-map', '0:V:0', '-frames:v', '1',
+      '-vf', "scale='min(1280,iw)':-1", '-c:v', 'png', '-threads:v', '1', output];
+  }
+
+  function withProgress(args) {
+    return ['-hide_banner','-loglevel','error','-nostdin','-nostats','-progress','pipe:1', ...args];
+  }
+
   // Build the ffmpeg argument list for a given export descriptor + output path.
   function buildArgs(opts, outPath) {
+    if (opts.kind === 'batch') return buildBatchArgs(opts, outPath);
     // Concat has many inputs and no single source range — handled separately.
     if (opts.kind === 'concat') return buildConcatArgs(opts, outPath);
 
@@ -252,7 +316,7 @@
   }
 
   return {
-    buildArgs, buildConcatList, outputExtFor, suffixFor, hmsToSeconds, extname,
+    buildArgs, buildConcatList, batchOutputPath, trialRanges, comparisonFrame, withProgress, outputExtFor, suffixFor, hmsToSeconds, extname,
     isHwEncoder, isHevcEncoder, even
   };
 });

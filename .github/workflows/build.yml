@@ -50,6 +50,17 @@ jobs:
           CSC_IDENTITY_AUTO_DISCOVERY: false # unsigned CI build
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }} # ffmpeg-static download rate limits
 
+      - name: Exercise packaged Electron batch workflow
+        shell: bash
+        env:
+          QT_PACKAGED: '1'
+        run: |
+          if [[ "$RUNNER_OS" == "Windows" ]]; then
+            node tests/batch-smoke.cjs electron "dist/win-unpacked/Quick Trim.exe"
+          else
+            node tests/batch-smoke.cjs electron "dist/mac-arm64/Quick Trim.app/Contents/MacOS/Quick Trim"
+          fi
+
       - name: Prefix installers with "electron-"
         shell: bash
         run: |
@@ -117,6 +128,10 @@ jobs:
 
       - name: Build (tauri)
         run: npm run tauri:build
+
+      - name: Exercise Windows WebView2 batch workflow
+        if: runner.os == 'Windows'
+        run: node tests/batch-smoke.cjs tauri src-tauri/target/release/quick-trim.exe
 
       - name: Prefix bundles with "tauri-" (+ Windows portable exe)
         shell: bash

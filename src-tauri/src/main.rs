@@ -1,5 +1,6 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod batch;
 use std::collections::HashMap;
 use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
@@ -37,6 +38,7 @@ struct Tools {
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 struct ProbeInfo {
+    size: u64,
     duration_sec: f64,
     width: i64,
     height: i64,
@@ -476,6 +478,7 @@ fn parse_ffprobe_json(stdout: &[u8], path: &str) -> Result<ProbeInfo, String> {
         .map(parse_fraction)
         .unwrap_or(0.0);
     Ok(ProbeInfo {
+        size: std::fs::metadata(path).map(|s| s.len()).unwrap_or(0),
         duration_sec,
         width: v.and_then(|s| s["width"].as_i64()).unwrap_or(0),
         height: v.and_then(|s| s["height"].as_i64()).unwrap_or(0),
@@ -555,6 +558,7 @@ fn parse_ffmpeg_info(stderr: &str, path: &str) -> ProbeInfo {
         }
     }
     ProbeInfo {
+        size: std::fs::metadata(path).map(|s| s.len()).unwrap_or(0),
         duration_sec: duration,
         width: w,
         height: h,
@@ -972,6 +976,10 @@ fn main() {
         .manage(FirstFile(AtomicBool::new(false)))
         .manage(WindowSeq(AtomicUsize::new(1)))
         .manage(ToolsState::default())
+        .manage(batch::Tasks::default())
+        .on_window_event(|window, event| {
+            if matches!(event, tauri::WindowEvent::Destroyed) { window.state::<batch::Tasks>().close(window.label()); }
+        })
         .manage(MediaBase(start_media_server()))
         .setup(|app| {
             // A file passed on the command line ("Open With" on Windows/Linux).
@@ -985,6 +993,7 @@ fn main() {
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
+            batch::batch_files, batch::batch_codecs, batch::batch_begin, batch::batch_step, batch::batch_control, batch::batch_end,
             probe, thumbnails, hw_encoders, run_export,
             open_dialog, save_dialog, save_choice, take_pending_open,
             ffmpeg_status, ffmpeg_info, download_ffmpeg, pick_and_set_ffmpeg, media_base
