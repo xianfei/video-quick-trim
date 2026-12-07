@@ -552,7 +552,7 @@ async function renderFfmpegModal() {
     ffNote.textContent = info.ffprobe ? '' : '未找到 ffprobe —— 时长/分辨率会回退到解析 ffmpeg 输出。';
     ffDesc.textContent = '已就绪，可直接裁剪导出。如需更换，可重新下载或指定其他 ffmpeg。';
     ffDoneBtn.classList.remove('hidden');
-    ffDownloadBtn.textContent = '重新下载（约 40MB）';
+    ffDownloadBtn.textContent = '重新下载 FFmpeg';
     ffDownloadBtn.classList.remove('btn-primary'); ffDownloadBtn.classList.add('btn-secondary');
     ffPickBtn.textContent = '手动选择其他 ffmpeg…';
   } else {
@@ -564,7 +564,7 @@ async function renderFfmpegModal() {
     ffNote.classList.add('hidden');
     ffDesc.textContent = '精简版不预置 ffmpeg。你可以自动下载，或手动指定一个已有的 ffmpeg 可执行文件。';
     ffDoneBtn.classList.add('hidden');
-    ffDownloadBtn.textContent = '自动下载（约 40MB，仅一次）';
+    ffDownloadBtn.textContent = '下载 FFmpeg（仅一次）';
     ffDownloadBtn.classList.remove('btn-secondary'); ffDownloadBtn.classList.add('btn-primary');
     ffPickBtn.textContent = '手动选择 ffmpeg…';
   }

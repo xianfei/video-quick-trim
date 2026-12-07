@@ -10,7 +10,7 @@
       this.options = options;
       this.trial = trial;
       this.id = Array.from(crypto.getRandomValues(new Uint32Array(3))).join('-');
-      this.ready = api.batchBegin({id:this.id,filePath:options.filePath,trial});
+      this.ready = api.batchBegin({id:this.id,filePath:Q.batchOutputPath(options),trial});
     }
     async control(action) {
       await this.ready;

@@ -46,6 +46,12 @@ function registerBatch({ipcMain, dialog, BrowserWindow, ffmpegPath, extensions})
     });
     return r.canceled ? [] : r.filePaths;
   });
+  ipcMain.handle('batchFolder', async e => {
+    const r = await dialog.showOpenDialog(BrowserWindow.fromWebContents(e.sender), {
+      properties:['openDirectory','createDirectory']
+    });
+    return r.canceled ? null : r.filePaths[0];
+  });
   ipcMain.handle('batchCodecs', async () => (await exec(ffmpegPath, ['-hide_banner','-encoders'], {windowsHide:true})).stdout);
   ipcMain.handle('batchBegin', (e, {id,filePath,trial}) => {
     const owner = e.sender;

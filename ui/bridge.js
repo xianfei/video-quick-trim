@@ -48,6 +48,7 @@
     toMediaSrc: (p) => MEDIA_BASE + encodeURIComponent(p),
 
     batchFiles: () => invoke('batch_files'),
+    batchFolder: () => invoke('batch_folder'),
     batchCodecs: () => invoke('batch_codecs'),
     batchBegin: opts => invoke('batch_begin', opts),
     batchStep: opts => invoke('batch_step', opts),

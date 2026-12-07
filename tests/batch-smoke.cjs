@@ -29,7 +29,7 @@ async function test() {
   const encode = args => execFileSync(ffmpeg,['-v','error','-nostdin',...args],{timeout:90000,windowsHide:true});
   let child,ws;
   try {
-    encode(['-f','lavfi','-i','testsrc2=size=320x180:rate=12','-f','lavfi','-i','sine=frequency=400:sample_rate=48000',
+    encode(['-f','lavfi','-i','testsrc2=size=160x96:rate=8','-f','lavfi','-i','sine=frequency=400:sample_rate=48000',
       '-t','18','-c:v','libx264','-preset','ultrafast','-c:a','aac',video]);
     encode(['-i',video,'-t','2','-an','-c:v','copy',second]);
     fs.writeFileSync(sentinel,'keep');
@@ -50,7 +50,7 @@ async function test() {
     async function evaluate(expression) {
       const id=++seq;
       return new Promise((resolve,reject)=>{
-        const timer=setTimeout(()=>{ws.removeEventListener('message',reply);reject(Error('Timed out: '+expression.slice(0,120)));},180000);
+        const timer=setTimeout(()=>{ws.removeEventListener('message',reply);reject(Error('Timed out: '+expression.slice(0,120)));},300000);
         function reply(event) {
           const msg=JSON.parse(event.data); if(msg.id!==id) return;
           clearTimeout(timer); ws.removeEventListener('message',reply);
@@ -61,7 +61,9 @@ async function test() {
         ws.send(JSON.stringify({id,method:'Runtime.evaluate',params:{expression,awaitPromise:true,returnByValue:true}}));
       });
     }
-    const report = await evaluate('('+inWindow.toString()+')('+JSON.stringify([video,second])+')');
+    const outputDir = path.join(dir,'导出');
+    fs.mkdirSync(outputDir);
+    const report = await evaluate('('+inWindow.toString()+')('+JSON.stringify([video,second])+','+JSON.stringify(outputDir)+')');
     assert.equal(report.frames,3);
     assert.notEqual(report.estimate,'—');
     assert.equal(report.outputs.length,2);
@@ -70,6 +72,20 @@ async function test() {
       assert(fs.statSync(output).size>100);
       encode(['-i',output,'-map','0:v:0','-frames:v','1','-f','null','-']);
     }
+    for (const [i, output] of report.outputs.entries()) {
+      const result = require('node:child_process').spawnSync(ffmpeg,['-hide_banner','-i',output],{encoding:'utf8'});
+      assert.match(result.stderr,/Video: av1.*yuv420p10le/);
+      if (i === 0) assert.match(result.stderr,/Audio: aac/);
+      else assert.doesNotMatch(result.stderr,/Audio:/);
+    }
+    for (const {codec,output} of report.variants) {
+      const {stderr} = require('node:child_process').spawnSync(ffmpeg,['-hide_banner','-i',output],{encoding:'utf8'});
+      assert.equal(path.dirname(output),outputDir);
+      assert.match(stderr,new RegExp('Video: '+codec));
+      assert.match(stderr,/\d+x480/);
+      assert.doesNotMatch(stderr,/Audio:/);
+    }
+    assert.equal(fs.readdirSync(outputDir).filter(x=>x.startsWith('.quick-trim-')).length,0);
     assert.match(report.outputs[0],/ \(2\)\.mp4$/);
     assert.equal(fs.readdirSync(dir).filter(x=>x.startsWith('.quick-trim-')).length,0);
     console.log('Desktop batch workflow passed:',JSON.stringify(report));
@@ -85,7 +101,7 @@ async function test() {
   }
 }
 
-async function inWindow(paths) {
+async function inWindow(paths,outputDir) {
   const wait = async (fn,limit=120000) => {
     const start=Date.now();
     while (!fn()) { if(Date.now()-start>limit) throw Error('Timeout '+fn+' '+document.querySelector('[data-message]')?.textContent); await new Promise(r=>setTimeout(r,60)); }
@@ -126,6 +142,22 @@ async function inWindow(paths) {
   await wait(()=>!ui.busy);
   check(ui.jobs.every(j=>j.output),'export failure '+ui.jobs.map(j=>j.error));
   check(el('[data-percent]').textContent==='100%' && el('[data-total-eta]').textContent==='0:00','completion metrics');
-  return {frames:frames.length,estimate,outputs:ui.jobs.map(j=>j.output),elapsed:ui.jobs.map(j=>j.elapsed)};
+  const report={frames:frames.length,estimate,outputs:ui.jobs.map(j=>j.output),elapsed:ui.jobs.map(j=>j.elapsed),variants:[]};
+  ui.querySelector('.bt-row button').click();
+  ui.setFolder(outputDir);
+  const change=(name,value)=>{
+    const select=el('[name='+name+']'); select.value=value;
+    select.dispatchEvent(new Event('input',{bubbles:true}));
+  };
+  for (const [encoder,codec] of [['libx264','h264'],['libx265','hevc'],['libaom-av1','av1']]) {
+    change('codec',encoder);change('mode','bitrate');change('container','MKV');
+    change('resize','480');change('fps','24 fps');change('audio','移除音频');change('depth','8-bit');
+    change('speed',encoder==='libaom-av1'?'6':'veryfast');
+    check(el('[data-command]').textContent.includes('-b:v 3.2M'),'bitrate preview');
+    el('[data-run]').click();await wait(()=>!ui.busy);
+    check(ui.jobs[0].output,'variant '+encoder+' '+ui.jobs[0].error);
+    report.variants.push({codec,output:ui.jobs[0].output});
+  }
+  return report;
 }
 test().catch(e=>{console.error(e);process.exitCode=1;});

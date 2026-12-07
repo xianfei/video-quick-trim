@@ -183,3 +183,7 @@ button.bt-run:hover:enabled { background: #ffdc79; }
 .bt-estimate button { margin-top: 8px; }
 .bt-row small { user-select: text; -webkit-user-select: text; }
 @media (max-width: 800px) { .bt-foot { flex-wrap: wrap; gap: 10px; } }
+
+.bt-location { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-top: 10px; font-size: 12px; }
+.bt-location > span { margin-right: auto; }
+.bt-location small { flex-basis: 100%; overflow-wrap: anywhere; color: var(--bt-muted); }

@@ -31,7 +31,7 @@ jobs:
             os: windows-latest
             script: dist:win
           - name: macOS (Apple Silicon)
-            os: macos-14
+            os: macos-latest
             script: dist:mac
 
     steps:
@@ -97,7 +97,7 @@ jobs:
           - name: Windows (x64)
             os: windows-latest
           - name: macOS (Apple Silicon)
-            os: macos-14
+            os: macos-latest
           - name: Linux (x64)
             os: ubuntu-latest
 

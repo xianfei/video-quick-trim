@@ -179,8 +179,12 @@
 
   function batchOutputPath(opts) {
     const suffix = { libsvtav1: 'av1', 'libaom-av1': 'av1', libx265: 'hevc', libx264: 'h264' };
-    const path = opts.filePath;
-    return path.slice(0, path.length - extname(path).length) + '-' + suffix[opts.video.codec] + outputExtFor(opts);
+    const source = opts.filePath;
+    const stem = source.slice(0, source.length - extname(source).length);
+    const name = stem + '-' + suffix[opts.video.codec] + outputExtFor(opts);
+    if (!opts.outputDir) return name;
+    const sep = /^(?:[A-Za-z]:|\\\\)/.test(opts.outputDir) ? '\\' : '/';
+    return opts.outputDir.replace(/[\\/]+$/, '') + sep + name.split(/[\\/]/).pop();
   }
 
   function buildBatchArgs(opts, outPath) {

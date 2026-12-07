@@ -16,6 +16,7 @@ contextBridge.exposeInMainWorld('api', {
   },
 
   batchFiles: () => ipcRenderer.invoke('batchFiles'),
+  batchFolder: () => ipcRenderer.invoke('batchFolder'),
   batchCodecs: () => ipcRenderer.invoke('batchCodecs'),
   batchBegin: opts => ipcRenderer.invoke('batchBegin', opts),
   batchStep: opts => ipcRenderer.invoke('batchStep', opts),

@@ -29,6 +29,9 @@ ureq = "2"
 # the webview (WKWebView's custom asset:// scheme can't range-serve big files).
 tiny_http = "0.12"
 
+[target.'cfg(windows)'.dependencies]
+sha2 = "0.10"
+
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
 

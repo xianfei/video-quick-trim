@@ -67,6 +67,14 @@ pub async fn batch_files(app: tauri::AppHandle) -> Vec<String> {
 }
 
 #[tauri::command]
+pub async fn batch_folder(app: tauri::AppHandle) -> Option<String> {
+    app.dialog()
+        .file()
+        .blocking_pick_folder()
+        .map(|p| p.to_string())
+}
+
+#[tauri::command]
 pub async fn batch_codecs(app: tauri::AppHandle) -> Result<String, String> {
     let output = super::tool_command(super::require_tools(&app)?.ffmpeg)
         .args(["-hide_banner", "-encoders"])

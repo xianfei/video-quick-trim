@@ -396,13 +396,29 @@ fn download_with_progress(app: &tauri::AppHandle, url: &str, dest: &Path) -> Res
 #[tauri::command]
 async fn download_ffmpeg(app: tauri::AppHandle) -> Result<(), String> {
     let dir = managed_dir(&app)?;
+    #[cfg(windows)]
+    let release: Value = serde_json::from_str(include_str!("../../assets/windows-ffmpeg.json")).map_err(|e| e.to_string())?;
+    #[cfg(windows)]
+    let url = release["url"].as_str().ok_or("缺少下载地址")?;
+    #[cfg(not(windows))]
     let url = ffmpeg_sidecar::download::ffmpeg_download_url().map_err(|e| e.to_string())?;
-    let archive = dir.join(if cfg!(target_os = "linux") {
+    let staging = tempfile::tempdir_in(&dir).map_err(|e| e.to_string())?;
+    let archive = staging.path().join(if cfg!(target_os = "linux") {
         "ffmpeg-download.tar.xz"
     } else {
         "ffmpeg-download.zip"
     });
     download_with_progress(&app, url, &archive)?;
+    #[cfg(windows)]
+    {
+        use sha2::{Digest, Sha256};
+        let mut hash = Sha256::new();
+        let mut file = std::fs::File::open(&archive).map_err(|e| e.to_string())?;
+        std::io::copy(&mut file, &mut hash).map_err(|e| e.to_string())?;
+        if Some(format!("{:x}", hash.finalize()).as_str()) != release["sha256"].as_str() {
+            return Err("FFmpeg 下载校验失败".into());
+        }
+    }
     ffmpeg_sidecar::download::unpack_ffmpeg(&archive, &dir).map_err(|e| e.to_string())?;
     let _ = std::fs::remove_file(&archive);
 
@@ -993,7 +1009,7 @@ fn main() {
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
-            batch::batch_files, batch::batch_codecs, batch::batch_begin, batch::batch_step, batch::batch_control, batch::batch_end,
+            batch::batch_files, batch::batch_folder, batch::batch_codecs, batch::batch_begin, batch::batch_step, batch::batch_control, batch::batch_end,
             probe, thumbnails, hw_encoders, run_export,
             open_dialog, save_dialog, save_choice, take_pending_open,
             ffmpeg_status, ffmpeg_info, download_ffmpeg, pick_and_set_ffmpeg, media_base

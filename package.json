@@ -6,6 +6,7 @@
   "author": "",
   "license": "MIT",
   "scripts": {
+    "postinstall": "node scripts/prepare-windows-ffmpeg.cjs",
     "start": "electron .",
     "dist": "electron-builder",
     "dist:win": "electron-builder --win",

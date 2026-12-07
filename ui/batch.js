@@ -13,7 +13,7 @@
     const pad = n => String(n).padStart(2, '0');
     return (minutes >= 60 ? Math.floor(minutes / 60) + ':' + pad(minutes % 60) : minutes) + ':' + pad(value % 60);
   }
-  const bytes = (n) => n >= 1e9 ? (n / 1e9).toFixed(2) + ' GB' : Math.round(n / 1e6) + ' MB';
+  const bytes = (n) => n >= 1e9 ? (n / 1e9).toFixed(2) + ' GB' : (n >= 1e6 ? (n / 1e6).toFixed(n < 10e6 ? 1 : 0) + ' MB' : Math.max(1,Math.round(n/1000)) + ' kB');
   const videoExt = /\.(mp4|mov|mkv|m4v|avi|webm|m2?ts|flv|wmv|mpg|mpeg|mxf)$/i;
 
   function commandText(args, windows) {
@@ -113,6 +113,7 @@
                 </section>
               </details>
             </fieldset>
+            <div class="bt-location"><span>输出位置</span><button data-folder>选择目录…</button><button data-origin hidden>恢复源目录</button><small data-location></small></div>
             <div class="bt-estimate"><span>预计输出大小</span><strong data-size></strong><p data-basis></p><button data-trial-all>试编码估算整批</button>
               <details class="bt-trial"><summary>试编码需要多久？</summary><p>从每个视频的前、中、后各取 5 秒连续画面。按 0.5× 编码速度，15 秒素材约需 30 秒，另计定位和启动开销。15 秒以内的短片只编码一次。</p></details></div>
           </aside>
@@ -172,6 +173,13 @@
         e.currentTarget.textContent = on ? '2×' : '1×';
         e.currentTarget.setAttribute('aria-pressed', on);
       };
+      this.el('[data-folder]').onclick = async () => {
+        try {
+          const dir = await window.api.batchFolder();
+          if (dir) this.setFolder(dir);
+        } catch (e) { this.notify(String(e)); }
+      };
+      this.el('[data-origin]').onclick = () => this.setFolder('');
       this.el('[data-add]').onclick = async () => {
         if (!this.desktop) return this.el('[data-files]').click();
         try { await this.addPaths(await window.api.batchFiles()); }
@@ -209,7 +217,7 @@
         svt ? 'LP ' + (i + 1) : (i + 1) + ' 个线程', String(i + 1)
       )));
       budget.value = String(svt ? 2 : Math.max(1, Math.floor(limit / 2)));
-      this.el('[data-budget-label]').textContent = svt ? 'SVT 并行等级' : '目标编码线程数';
+      this.el('[data-budget-label]').textContent = svt ? 'SVT 并行参数（LP）' : '目标编码线程数';
       this.el('[data-speed-label]').textContent = id === 'libaom-av1' ? 'CPU-used' : 'Preset';
     }
 
@@ -246,6 +254,15 @@
         this.ready = Boolean(codec.value);
         if (!this.ready) this.notify('当前 FFmpeg 缺少支持的视频编码器。');
       } catch (e) { this.ready = false; this.notify('读取 FFmpeg 编码器失败：' + e); }
+      this.render();
+    }
+
+    setFolder(dir) {
+      if (dir === this.outputDir) return;
+      this.outputDir = dir;
+      for (const job of this.jobs) {
+        Object.assign(job,{output:null,progress:0,encoded:0,elapsed:0,speed:0,rate:0,error:job.invalid || ''});
+      }
       this.render();
     }
 
@@ -448,7 +465,7 @@
     optionsFor(job) {
       const value = name => this.field(name).value;
       return {
-        duration:job.duration, oddDimensions:job.width % 2 === 1 || job.height % 2 === 1,
+        duration:job.duration, outputDir:this.outputDir, oddDimensions:job.width % 2 === 1 || job.height % 2 === 1,
         kind: 'batch', filePath: job.path || './' + job.name, container: value('container').toLowerCase(),
         video: {
           codec: value('codec'), preset: value('speed'), crf: value('crf'),
@@ -479,7 +496,7 @@
       const windows = window.api ? window.api.platform === 'win32' : /Win/i.test(navigator.platform);
       text.textContent = commandText(args, windows);
       const shell = windows ? 'PowerShell' : '终端';
-      note.textContent = job.path ? shell + ' · 保存至源目录，软件会为同名输出自动编号。' :
+      note.textContent = job.path ? shell + ' · 软件会为同名输出自动编号。' :
         shell + ' · 请在视频所在目录运行。';
     }
 
@@ -523,7 +540,7 @@
       const policy = this.field('performance').value;
       this.el('[data-budget-field]').hidden = policy !== 'custom';
       this.el('[data-cpu-note]').textContent = policy === 'auto' ? '队列逐个编码，由编码器决定并行度。' :
-        svt ? (policy === 'light' ? '轻载使用最低并行等级 LP 1。' : 'LP 1–6 调节并行等级。') + '实际 CPU 占用由系统调度。' :
+        svt ? (policy === 'light' ? '轻载使用 LP 1。' : '') + 'SVT 3 及以后按并行等级调节，早期版本按逻辑处理器数调节。' :
         (policy === 'light' ? '减少编码工作线程，给其他应用留出余量。' : '线程数作为编码器目标，解码和滤镜也会占用 CPU。');
       this.el('[data-spec]').textContent = [
         this.field('depth').value === '10-bit' ? 'yuv420p10le' : 'yuv420p', av1 && 'Main', svt && 'Tune 0',
@@ -540,6 +557,10 @@
       this.el('[data-trial]').disabled = !(canTrial && this.previewJob?.duration && !this.previewJob.invalid);
       this.el('[data-trial-all]').disabled = !(canTrial && this.jobs.some(j=> j.duration && !j.invalid));
       this.el('[data-back]').disabled = running;
+      this.el('[data-folder]').disabled = running || !this.desktop;
+      this.el('[data-origin]').hidden = !this.outputDir;
+      this.el('[data-origin]').disabled = running;
+      this.el('[data-location]').textContent = this.outputDir || '各视频的源目录';
       this.notify(this.message);
       this.renderComparison();
       this.renderCommand();
