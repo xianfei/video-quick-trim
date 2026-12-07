@@ -35,6 +35,8 @@ async function test() {
     encode(['-i',video,'-t','2','-an','-c:v','copy',second]);
     fs.copyFileSync(video,trim);
     fs.writeFileSync(sentinel,'keep');
+    const invalid = path.join(dir,'invalid.mp4');
+    fs.writeFileSync(invalid,'not a video');
     child = spawn(executable,args,{env,stdio:'ignore'});
     let endpoint;
     for (let i=0;i<300 && !endpoint;i++) {
@@ -65,7 +67,7 @@ async function test() {
     }
     const outputDir = path.join(dir,'导出');
     fs.mkdirSync(outputDir);
-    const smokeArgs = [[video,second],outputDir,trim,Boolean(tauri && process.env.GITHUB_ACTIONS)].map(x=>JSON.stringify(x)).join(',');
+    const smokeArgs = [[video,second],outputDir,trim,invalid,Boolean(tauri && process.env.GITHUB_ACTIONS)].map(x=>JSON.stringify(x)).join(',');
     const report = await evaluate('('+inWindow.toString()+')('+smokeArgs+')');
     assert.equal(report.frames,3);
     assert.notEqual(report.estimate,'—');
@@ -107,7 +109,7 @@ async function test() {
   }
 }
 
-async function inWindow(paths,outputDir,trim,testDownload) {
+async function inWindow(paths,outputDir,trim,invalid,testDownload) {
   const wait = async (fn,limit=120000) => {
     const start=Date.now();
     while (!fn()) { if(Date.now()-start>limit) throw Error('Timeout '+fn+' '+document.querySelector('[data-message]')?.textContent); await new Promise(r=>setTimeout(r,60)); }
@@ -159,10 +161,13 @@ async function inWindow(paths,outputDir,trim,testDownload) {
   check(!ui.jobs.some(j=>j.output),'cancel published output');
   el('[name=resize]').value='source';
   el('[name=resize]').dispatchEvent(new Event('input',{bubbles:true}));
+  await ui.addPaths([invalid]);
+  check(ui.jobs.at(-1).invalid,'unreadable input was accepted');
   el('[data-run]').click();await wait(()=>ui.jobs[0].speed>0 || !ui.busy);
   await wait(()=>!ui.busy);
-  check(ui.jobs.every(j=>j.output),'export failure '+ui.jobs.map(j=>j.error));
+  check(ui.jobs.filter(j=>!j.invalid).every(j=>j.output),'export failure '+ui.jobs.map(j=>j.error));
   check(el('[data-percent]').textContent==='100%' && el('[data-total-eta]').textContent==='0:00','completion metrics');
+  ui.jobs.at(-1).row.querySelector('button').click();
   const report={frames:frames.length,estimate,outputs:ui.jobs.map(j=>j.output),elapsed:ui.jobs.map(j=>j.elapsed),variants:[]};
   ui.querySelector('.bt-row button').click();
   ui.setFolder(outputDir);

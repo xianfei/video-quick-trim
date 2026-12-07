@@ -269,14 +269,14 @@
       if (dir === this.outputDir) return;
       this.outputDir = dir;
       for (const job of this.jobs) {
-        Object.assign(job,{output:null,progress:0,encoded:0,elapsed:0,speed:0,rate:0,error:job.invalid || ''});
+        Object.assign(job,{output:null,canceled:false,progress:0,encoded:0,elapsed:0,speed:0,rate:0,error:job.invalid || ''});
       }
       this.render();
     }
 
     clearProgress() {
       for (const job of this.jobs) {
-        Object.assign(job,{progress:0,encoded:0,elapsed:0,output:null,trial:null,frameIndex:0,
+        Object.assign(job,{progress:0,encoded:0,elapsed:0,output:null,trial:null,canceled:false,frameIndex:0,
           speed:0,rate:0,error:job.invalid || '',trialError:''});
       }
       if (this.desktop) this.notify('');
@@ -339,7 +339,7 @@
           this.active = job;
           const trial = mode === 'sample';
           job.trialError = '';
-          if (!trial) Object.assign(job,{error:'',encoded:0,progress:0,elapsed:0,rate:0,speed:0});
+          if (!trial) Object.assign(job,{error:'',canceled:false,encoded:0,progress:0,elapsed:0,rate:0,speed:0});
           this.lastBytes = this.lastMedia = 0;
           this.clockStart = performance.now();
           this.clockBase = 0;
@@ -378,7 +378,7 @@
             this.timer = this.operation = this.active = null;
             this.sampleStatus = '';
             this.paused = false;
-            if (this.stopping && !job.output && !trial) job.error = '已取消，可重新转码';
+            if (this.stopping && !job.output && !trial) job.canceled = true;
           }
         }
         const verb = mode === 'sample' ? '试编码' : '转码';
@@ -459,10 +459,11 @@
     }
 
     remaining(job) {
-      if (job.output || job.invalid || job.error) return 0;
+      if (job.output) return 0;
+      if (job.invalid || job.error) return NaN;
       const reference = this.jobs.find(j => j.speed > 0 && j.height === job.height) || this.jobs.find(j => j.speed > 0);
       const speed = job.speed || job.trial?.speed || reference?.speed;
-      return speed && job.duration ? Math.max(0, job.duration-job.encoded)/speed : NaN;
+      return speed && job.duration ? Math.max(0, job.duration-(job.canceled ? 0 : job.encoded))/speed : NaN;
     }
 
     valid() {
@@ -600,7 +601,8 @@
 
     renderQueue() {
       const active = this.active;
-      const done = this.jobs.length > 0 && this.jobs.every(j=>j.output);
+      const validJobs = this.jobs.filter(job => !job.invalid);
+      const done = validJobs.length > 0 && validJobs.every(j=>j.output);
       const running = Boolean(this.busy);
       const list = this.el('[data-list]');
       // Keep row controls in place while progress and metadata change.
@@ -632,6 +634,7 @@
         if (isActive) status = this.busy === 'sample' ? this.sampleStatus || '试编码' :
           (this.paused ? '已暂停' : '编码中') + (job.duration ? ' ' + Math.floor(job.progress * 100)+'%' : '');
         else if (job.probing) status = '读取中';
+        else if (job.canceled) status = '已取消';
         else if (job.error) status = '失败';
         else if (job.output) status = '✓ 完成';
         else if (job.trialError) status = '试编码失败';
@@ -640,17 +643,17 @@
       }
       list.dataset.empty = this.jobs.length ? '' : '添加视频以建立队列';
       this.el('[data-count]').textContent = this.jobs.length;
-      const total = this.jobs.reduce((sum, job) => sum + (job.duration > 0 ? job.duration : NaN), 0);
-      const encoded = this.jobs.reduce((sum, job) => sum + job.progress * job.duration, 0);
+      const total = validJobs.reduce((sum, job) => sum + (job.duration > 0 ? job.duration : NaN), 0);
+      const encoded = validJobs.reduce((sum, job) => sum + job.progress * job.duration, 0);
       const progress = this.el('progress');
       const percent = done ? 100 : total === 0 ? 0 : Math.min(99, Math.floor(100 * encoded / total));
       if (Number.isFinite(percent)) progress.value = percent;
       else progress.removeAttribute('value');
       this.el('[data-percent]').textContent = Number.isFinite(percent) ? percent + '%' : '时长未知';
       const elapsed = this.jobs.reduce((sum, job) => sum + job.elapsed, 0);
-      const remaining = this.jobs.reduce((sum, job) => sum + this.remaining(job), 0);
-      this.el('[data-total-eta]').textContent = this.jobs.length ? time(Math.ceil(remaining)) : '—';
-      this.el('[data-total-time]').textContent = this.jobs.length ? time(elapsed + Math.ceil(remaining)) : '—';
+      const remaining = validJobs.reduce((sum, job) => sum + this.remaining(job), 0);
+      this.el('[data-total-eta]').textContent = validJobs.length ? time(Math.ceil(remaining)) : '—';
+      this.el('[data-total-time]').textContent = validJobs.length ? time(elapsed + Math.ceil(remaining)) : '—';
       this.el('[data-total-elapsed]').textContent = time(elapsed);
       this.el('[data-status]').textContent = this.stopping ? '取消中' : this.busy === 'sample' ? '试编码中' :
         this.paused ? '已暂停' : running ? '转码中' : done ? '队列完成' : '队列进度';
