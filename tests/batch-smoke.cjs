@@ -13,7 +13,9 @@ async function test() {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(),'qt-smoke-'));
   const ffmpeg = require('ffmpeg-static');
   const video = path.join(dir,"山景 Sam's $5.mp4");
-  const second = path.join(dir,'另一段.mp4');
+  const secondDir = path.join(dir, '素材');
+  fs.mkdirSync(secondDir);
+  const second = path.join(secondDir,'另一段.mp4');
   const trim = path.join(dir,'trim-regression.mp4');
   const sentinel = path.join(dir,"山景 Sam's $5-av1.mp4");
   const server = net.createServer();
@@ -182,6 +184,8 @@ async function inWindow(paths,outputDir,trim,invalid) {
   check(!el('.bt-bar').textContent.includes('本地处理'),'unexpected processing badge');
   check(el('[data-tools]').hidden===!window.api.pickAndSetFfmpeg,'settings availability');
   await ui.addPaths([paths[0]]);
+  const inputDir = p => p.slice(0,Math.max(p.lastIndexOf('/'),p.lastIndexOf('\\')));
+  check(el('[data-location]').textContent===inputDir(paths[0]),'source output directory was not shown');
   const viewer = el('.bt-view');
   const start = el('[data-run]');
   check(!viewer.open && !viewer.getBoundingClientRect().height,'comparison took space while collapsed');
@@ -245,6 +249,9 @@ async function inWindow(paths,outputDir,trim,invalid) {
   remove.click();
   check(ui.jobs.length===3 && ui.jobs[2].path===paths[1],'removing a pending job skipped its neighbor');
   await pending;
+  if (inputDir(paths[0]) !== inputDir(paths[1])) {
+    check(!el('[data-other-dirs]').hidden && el('[data-dir-list]').textContent.includes(inputDir(paths[1])),'mixed source directories missing');
+  }
   await wait(()=>!ui.busy);
   check(ui.jobs.filter(j=>!j.invalid).every(j=>j.output),'export failure '+ui.jobs.map(j=>j.error));
   for (const job of ui.jobs.filter(j=>j.output)) {
@@ -267,6 +274,10 @@ async function inWindow(paths,outputDir,trim,invalid) {
   const report={frames:frames.length,estimate,outputs:ui.jobs.map(j=>j.output),elapsed:ui.jobs.map(j=>j.elapsed),variants:[]};
   ui.querySelector('.bt-row button').click();
   ui.setFolder(outputDir);
+  check(el('[data-location]').textContent===outputDir,'selected folder was not shown');
+  el('[data-origin]').click();
+  check(el('[data-location]').textContent===inputDir(paths[1]),'source folder was not restored');
+  ui.setFolder(outputDir);
   const change=(name,value)=>{
     const select=el('[name='+name+']'); select.value=value;
     select.dispatchEvent(new Event('input',{bubbles:true}));
@@ -275,9 +286,18 @@ async function inWindow(paths,outputDir,trim,invalid) {
     change('codec',encoder);change('mode','bitrate');change('container','MKV');
     change('resize','480');change('fps','24 fps');change('audio','移除音频');change('depth','8-bit');
     change('speed',encoder==='libaom-av1'?'6':'veryfast');
+    const prefix = codec==='av1';
+    change('nameRule',prefix?'prefix':'suffix');
+    change('nameText','../');
+    check(start.disabled && !el('[data-name-error]').hidden && !el('[data-command]').textContent,'invalid filename was accepted');
+    change('nameText',prefix?'归档_':'_压缩版');
+    const expectedName = prefix?'归档_另一段.mkv':'另一段_压缩版.mkv';
+    check(el('[data-name-preview]').textContent===expectedName && el('[data-command]').textContent.includes(expectedName),'filename previews diverged');
     check(el('[data-command]').textContent.includes('-b:v 3.2M'),'bitrate preview');
     el('[data-run]').click();await wait(()=>!ui.busy);
     check(ui.jobs[0].output,'variant '+encoder+' '+ui.jobs[0].error);
+    const published = codec==='hevc' ? '另一段_压缩版 (2).mkv' : expectedName;
+    check(ui.jobs[0].output.split(/[\\/]/).pop()===published,'unexpected published filename '+ui.jobs[0].output);
     report.variants.push({codec,output:ui.jobs[0].output});
   }
   check(progressReports>0,'native encoder progress never arrived');

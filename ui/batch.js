@@ -224,7 +224,19 @@
                 </section>
               </details>
             </fieldset>
-            <div class="bt-location"><span>输出位置</span><button data-folder>选择目录…</button><button data-origin hidden>恢复源目录</button><small data-location></small></div>
+            <section class="bt-location" aria-label="输出位置与命名">
+              <div class="bt-section-head"><h2>输出位置</h2><button data-folder>选择目录…</button></div>
+              <div class="bt-destination"><small data-location-mode></small><div data-location></div>
+                <details data-other-dirs hidden><summary></summary><div data-dir-list></div></details>
+              </div>
+              <button data-origin hidden>恢复源目录</button>
+              <label>文件命名规则<select name="nameRule">
+                <option value="codec">添加编码器后缀</option><option value="suffix">添加自定义后缀</option><option value="prefix">添加自定义前缀</option>
+              </select></label>
+              <label data-name-field hidden><span data-name-label></span><input type="text" name="nameText" autocomplete="off" spellcheck="false" aria-describedby="bt-name-error"></label>
+              <p id="bt-name-error" data-name-error role="status" hidden></p>
+              <div class="bt-name-preview"><small>文件名预览</small><div data-name-preview></div><small>同名文件自动编号</small></div>
+            </section>
             <div class="bt-estimate"><span>预计输出大小</span><strong data-size></strong><p data-basis></p><button data-trial-all>试编码估算整批</button>
               <details class="bt-trial"><summary>试编码需要多久？</summary><p>从每个视频的前、中、后各取 5 秒连续画面。按 0.5× 编码速度，15 秒素材约需 30 秒，另计定位和启动开销。15 秒以内的短片只编码一次。</p></details></div>
           </aside>
@@ -295,6 +307,7 @@
         } catch (e) { this.notify(String(e)); }
       };
       this.el('[data-origin]').onclick = () => this.setFolder('');
+      this.field('nameRule').oninput = this.field('nameText').oninput = () => this.outputSettingsChanged();
       this.el('[data-add]').onclick = async () => {
         if (!this.desktop) return this.el('[data-files]').click();
         if (this.picking) return;
@@ -390,8 +403,12 @@
     }
 
     setFolder(dir) {
-      if (dir === this.outputDir) return;
+      if (this.busy || dir === this.outputDir) return;
       this.outputDir = dir;
+      this.outputSettingsChanged();
+    }
+
+    outputSettingsChanged() {
       for (const job of this.jobs) {
         job.strip?.reset();
         Object.assign(job,{output:null,canceled:false,progress:0,encoded:0,elapsed:0,speed:0,rate:0,error:job.invalid || ''});
@@ -624,7 +641,7 @@
     }
 
     valid() {
-      return this.field('gop').value !== '' && this.field('gop').validity.valid &&
+      return !this.nameError() && this.field('gop').value !== '' && this.field('gop').validity.valid &&
         (this.field('mode').value === 'crf' || (this.field('rate').value !== '' && this.field('rate').validity.valid));
     }
 
@@ -651,7 +668,8 @@
     optionsFor(job) {
       const value = name => this.field(name).value;
       return {
-        duration:job.duration, outputDir:this.outputDir, oddDimensions:job.width % 2 === 1 || job.height % 2 === 1,
+        duration:job.duration, outputDir:this.outputDir, nameRule:value('nameRule'), nameText:value('nameText'),
+        oddDimensions:job.width % 2 === 1 || job.height % 2 === 1,
         kind: 'batch', filePath: job.path || './' + job.name, container: value('container').toLowerCase(),
         video: {
           codec: value('codec'), preset: value('speed'), crf: value('crf'),
@@ -663,6 +681,45 @@
         },
         audio: { mode: value('audio') === 'AAC-LC' ? 'aac' : 'remove', bitrate: value('audioRate') + 'k' }
       };
+    }
+
+    nameError() {
+      return window.QTExportArgs.batchNameError(this.field('nameRule').value, this.field('nameText').value);
+    }
+
+    renderOutputSettings() {
+      const running = Boolean(this.busy);
+      this.el('[data-folder]').disabled = running || !this.desktop;
+      this.el('[data-origin]').hidden = !this.outputDir;
+      this.el('[data-origin]').disabled = running;
+      const dirs = this.outputDir ? [this.outputDir] : [...new Set(this.jobs.filter(j => j.path).map(j => {
+        // Keep root directories (including a Windows drive root) intact.
+        const dir = j.path.slice(0, -j.name.length);
+        return /^(?:[A-Za-z]:)?[\\/]$/.test(dir) ? dir : dir.replace(/[\\/]$/, '');
+      }))];
+      this.el('[data-location-mode]').textContent = this.outputDir ? '指定目录' : '与各源视频同目录';
+      this.el('[data-location]').textContent = dirs[0] || (this.desktop ? '添加视频后显示目录路径' : '各视频所在目录');
+      const other = this.el('[data-other-dirs]');
+      other.hidden = dirs.length <= 1;
+      other.querySelector('summary').textContent = '另外 ' + (dirs.length - 1) + ' 个源目录';
+      this.el('[data-dir-list]').replaceChildren(...dirs.slice(1).map(dir => {
+        const line = document.createElement('div');
+        line.textContent = dir;
+        return line;
+      }));
+      const rule = this.field('nameRule'), input = this.field('nameText');
+      rule.disabled = running;
+      input.disabled = running || rule.value === 'codec';
+      this.el('[data-name-field]').hidden = rule.value === 'codec';
+      this.el('[data-name-label]').textContent = rule.value === 'prefix' ? '文件名前缀' : '文件名后缀';
+      input.placeholder = rule.value === 'prefix' ? '例如：成片_' : '例如：_压缩版';
+      const error = this.nameError();
+      input.setAttribute('aria-invalid', String(Boolean(error)));
+      this.el('[data-name-error]').textContent = error;
+      this.el('[data-name-error]').hidden = !error;
+      const job = this.previewJob || {name:'示例视频.mp4'};
+      const target = !error && this.field('codec').value ? window.QTExportArgs.batchOutputPath(this.optionsFor(job)) : '';
+      this.el('[data-name-preview]').textContent = target.split(/[\\/]/).pop() || '—';
     }
 
     renderCommand() {
@@ -746,10 +803,7 @@
       this.el('[data-back]').disabled = running;
       this.el('[data-tools]').hidden = !window.api?.pickAndSetFfmpeg;
       this.el('[data-tools]').disabled = running;
-      this.el('[data-folder]').disabled = running || !this.desktop;
-      this.el('[data-origin]').hidden = !this.outputDir;
-      this.el('[data-origin]').disabled = running;
-      this.el('[data-location]').textContent = this.outputDir || '各视频的源目录';
+      this.renderOutputSettings();
       this.notify(this.message);
       this.renderComparison();
       this.renderCommand();

@@ -177,14 +177,27 @@
     return [...args, '-y', outPath];
   }
 
+  function batchNameError(rule, text) {
+    if (!rule || rule === 'codec') return '';
+    if (!['prefix', 'suffix'].includes(rule)) return '未知的文件名规则。';
+    if (!text || !text.trim()) return rule === 'prefix' ? '请输入文件名前缀。' : '请输入文件名后缀。';
+    if (/[<>:"/\\|?*\x00-\x1f]/.test(text)) return '文件名不能包含路径分隔符、控制字符或 < > : " | ? *。';
+    return '';
+  }
+
   function batchOutputPath(opts) {
     const suffix = { libsvtav1: 'av1', 'libaom-av1': 'av1', libx265: 'hevc', libx264: 'h264' };
     const source = opts.filePath;
-    const stem = source.slice(0, source.length - extname(source).length);
-    const name = stem + '-' + suffix[opts.video.codec] + outputExtFor(opts);
-    if (!opts.outputDir) return name;
+    const cut = Math.max(source.lastIndexOf('/'), source.lastIndexOf('\\')) + 1;
+    const stem = source.slice(cut, source.length - extname(source).length);
+    const {nameRule, nameText} = opts;
+    const error = batchNameError(nameRule, nameText);
+    if (error) throw new Error(error);
+    const base = nameRule === 'prefix' ? nameText + stem : nameRule === 'suffix' ? stem + nameText : stem + '-' + suffix[opts.video.codec];
+    const name = base + outputExtFor(opts);
+    if (!opts.outputDir) return source.slice(0, cut) + name;
     const sep = /^(?:[A-Za-z]:|\\\\)/.test(opts.outputDir) ? '\\' : '/';
-    return opts.outputDir.replace(/[\\/]+$/, '') + sep + name.split(/[\\/]/).pop();
+    return opts.outputDir.replace(/[\\/]+$/, '') + sep + name;
   }
 
   function buildBatchArgs(opts, outPath) {
@@ -321,7 +334,7 @@
   }
 
   return {
-    buildArgs, buildConcatList, batchOutputPath, trialRanges, comparisonFrame, withProgress, outputExtFor, suffixFor, hmsToSeconds, extname,
+    buildArgs, buildConcatList, batchOutputPath, batchNameError, trialRanges, comparisonFrame, withProgress, outputExtFor, suffixFor, hmsToSeconds, extname,
     isHwEncoder, isHevcEncoder, even
   };
 });
