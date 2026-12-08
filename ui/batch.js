@@ -71,7 +71,7 @@
                 <input data-wipe type="range" min="0" max="100" value="52" aria-label="拖动分界线对比画质" hidden>
                 <span class="bt-empty-view">添加视频后，试编码以对比实际画面</span>
               </div>
-              <div class="bt-caption"><span data-caption>前、中、后各取 5 秒；短于 15 秒的素材使用整段。</span></div>
+              <div class="bt-caption"><span data-caption role="status"></span></div>
             </dialog>
             <section class="bt-queue">
               <div class="bt-section-head"><h2>任务队列 <small data-count></small></h2>
@@ -373,6 +373,7 @@
           try {
             const result = await this.operation.run((index,count) => {
               this.sampleStatus = '试编码 ' + index + '/' + count;
+              this.renderComparison();
               this.renderQueue();
             });
             if (trial) {
@@ -574,9 +575,11 @@
         if (!src) el.removeAttribute('src');
         else if (el.getAttribute('src') !== src) el.src = src;
       }
-      this.el('[data-caption]').textContent = job?.trial ?
+      const sampling = job && job === this.active && this.busy === 'sample';
+      this.el('[data-caption]').textContent = sampling ? this.sampleStatus || '正在准备试编码…' :
+        job?.trialError || (job?.trial ?
         '试编码估算 ' + bytes(job.trial.estimate) + ' · ' + job.trial.speed.toFixed(2) + '×' :
-        '前、中、后各取 5 秒；15 秒以内的素材使用整段。';
+        '前、中、后各取 5 秒；15 秒以内的素材使用整段。');
     }
 
     render() {
