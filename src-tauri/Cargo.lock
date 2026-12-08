@@ -2628,7 +2628,7 @@ dependencies = [
 
 [[package]]
 name = "quick-trim"
-version = "1.5.0"
+version = "1.5.1"
 dependencies = [
  "base64 0.22.1",
  "ffmpeg-sidecar",

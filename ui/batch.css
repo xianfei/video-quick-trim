@@ -56,9 +56,22 @@ qt-batch fieldset:disabled :is(select,input) { opacity: 1; cursor: default; -web
 .bt-section-head h2 { font-size: 15px; font-weight: 650; letter-spacing: .1px; }
 .bt-tools select, .bt-tools button { padding: 3px 7px; height: 26px; font-size: 11px; }
 .bt-tools button { min-width: 33px; }
-.bt-view { border: 1px solid var(--bt-line); border-radius: 9px; background: var(--bt-panel); overflow: hidden; }
-.bt-view > .bt-section-head { margin: 0; padding: 8px 12px; }
-.bt-frame { --cut: 52%; position: relative; height: clamp(146px,29vh,345px); overflow: hidden; background: #101112; }
+qt-batch .bt-compare-open {
+  display: flex; align-items: center; justify-content: space-between; width: 100%;
+  padding: 11px 14px; background: var(--bt-panel); border-color: var(--bt-line); text-align: left;
+}
+.bt-compare-open strong { font-size: 14px; }
+.bt-compare-open span { color: var(--bt-muted); }
+.bt-view {
+  width: calc(100% - 40px); height: calc(100% - 52px); max-width: 1800px; max-height: none;
+  margin: auto; padding: 0; color: inherit; border: 1px solid #535456; border-radius: 12px;
+  background: var(--bt-panel); overflow: auto;
+}
+.bt-view[open] { display: flex; flex-direction: column; }
+.bt-view::backdrop { background: rgb(0 0 0 / 72%); }
+.bt-view > .bt-section-head { margin: 0; padding: 12px 16px; border-bottom: 1px solid var(--bt-line); }
+.bt-view-controls { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px 16px; padding: 10px 16px; }
+.bt-frame { --cut: 52%; position: relative; flex: 1; min-height: 100px; overflow: hidden; background: #101112; }
 .bt-frame img { display: block; width: 100%; height: 100%; object-fit: cover; object-position: 50% 30%; }
 .bt-frame.zoom img { transform: scale(2); }
 .bt-encoded { position: absolute; inset: 0; clip-path: inset(0 0 0 var(--cut)); }
@@ -82,9 +95,13 @@ qt-batch fieldset:disabled :is(select,input) { opacity: 1; cursor: default; -web
 .bt-section-head small { color: #b7b8ba; font: 11px var(--bt-mono); margin-left: 4px; background: #303133; border-radius: 4px; padding: 2px 6px; }
 .bt-list { border: 1px solid var(--bt-line); border-radius: 8px; overflow: hidden; }
 .bt-list:empty::before { content: attr(data-empty); display: block; padding: 20px; text-align: center; color: var(--bt-muted); }
-.bt-row { display: flex; align-items: center; gap: 11px; padding: 7px 12px; background: #202122; min-height: 46px; border-left: 2px solid transparent; }
+.bt-row {
+  --progress: 0%; display: flex; align-items: center; gap: 11px; padding: 7px 12px; min-height: 46px; isolation: isolate;
+  background: linear-gradient(to right, #f2dfa7 var(--progress), #141516 var(--progress));
+}
+/* Keep the same text legible on both sides as the fill passes underneath it. */
+.bt-row > * { mix-blend-mode: difference; }
 .bt-row + .bt-row { border-top: 1px solid var(--bt-line); }
-.bt-row.active { background: #2b2922; border-left-color: var(--bt-accent); }
 .bt-film { display: grid; place-items: center; flex: 0 0 28px; height: 23px; color: #c9c5b9; border: 1px solid #64635c; border-top: 3px dotted #67665f; border-radius: 3px; font-size: 12px; }
 .bt-file { flex: 1; min-width: 0; }
 .bt-file b, .bt-file small { display: block; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
@@ -125,8 +142,10 @@ qt-batch fieldset:disabled :is(select,input) { opacity: 1; cursor: default; -web
 .bt-stat span, .bt-stat b { display: block; }
 .bt-stat span { font-size: 10px; }
 .bt-stat b { font: 13px var(--bt-mono); margin-top: 3px; }
-button.bt-run { margin-left: auto; min-width: 119px; padding: 10px 15px; font-weight: 650; color: #201d15; background: var(--bt-accent); border-color: transparent; }
-button.bt-run:hover:enabled { background: #ffdc79; }
+qt-batch button.bt-run { margin-left: auto; min-width: 119px; padding: 10px 15px; font-weight: 650; }
+qt-batch button.bt-run:enabled { color: #211b0f; background: var(--bt-accent); border-color: transparent; }
+qt-batch button.bt-run:hover:enabled { background: #ffdc79; }
+qt-batch button.bt-run:disabled { color: var(--bt-muted); background: var(--bt-control); }
 @media (max-width: 800px) {
   .bt-title { align-items: start; flex-direction: column; gap: 2px; }
   .bt-main { padding: 16px 12px; }
@@ -175,8 +194,8 @@ button.bt-run:hover:enabled { background: #ffdc79; }
   user-select: text; -webkit-user-select: text;
 }
 .bt-command pre:empty, .bt-command pre:has(code:empty) { display: none; }
-.bt-source { display: flex; align-items: center; gap: 8px; padding: 0 12px 8px; color: var(--bt-muted); font-size: 11px; }
-.bt-source select { max-width: 74%; min-width: 0; }
+.bt-source { display: flex; align-items: center; gap: 8px; min-width: 0; max-width: 100%; color: var(--bt-muted); font-size: 12px; white-space: nowrap; }
+.bt-source select { min-width: 0; max-width: min(55vw,520px); }
 .bt-empty-view { position: absolute; inset: 0; display: grid; place-items: center; color: var(--bt-muted); font-size: 13px; }
 .bt-frame img { object-fit: contain; object-position: center; }
 .bt-message { color: var(--bt-muted); background: var(--bt-panel); border-top: 1px solid var(--bt-line); padding: 6px 18px; font-size: 12px; }

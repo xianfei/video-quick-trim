@@ -150,7 +150,11 @@ async function inWindow(paths,outputDir,trim,invalid) {
   const ui=document.querySelector('qt-batch');
   const el=s=>ui.querySelector(s);
   await wait(()=>ui.ready);
-  await ui.addPaths(paths);
+  await ui.addPaths([paths[0]]);
+  const viewer = el('.bt-view');
+  const start = el('[data-run]');
+  check(!viewer.open && !viewer.getBoundingClientRect().height,'comparison took space while collapsed');
+  check(!start.disabled && getComputedStyle(start).backgroundColor === 'rgb(242, 204, 96)','start without preview should be highlighted');
   check(ui.jobs.every(j=>j.duration>0 && !j.invalid),'input probe failed '+JSON.stringify(ui.jobs.map(j=>j.error)));
   check(el('[name=codec]').value==='libsvtav1','missing SVT-AV1');
   el('.bt-advanced').open=true;
@@ -161,12 +165,18 @@ async function inWindow(paths,outputDir,trim,invalid) {
   el('[data-trial-all]').click();await wait(()=>!ui.busy);
   const frames=ui.jobs[0].trial?.frames;
   check(frames?.length===3,'sample failure '+ui.jobs[0].trialError);
+  check(!viewer.open,'trial unexpectedly opened the viewer');
+  el('[data-compare-open]').click();
+  const frameRect = el('.bt-frame').getBoundingClientRect();
+  check(viewer.open && frameRect.width>innerWidth*.85 && frameRect.height>innerHeight*.6,'expanded comparison size');
   await wait(()=>el('[data-original]').naturalWidth>0 && el('[data-output]').naturalWidth>0);
   const estimate=el('[data-size]').textContent;
   el('[data-sample]').selectedIndex=2;el('[data-sample]').dispatchEvent(new Event('change'));
   check(el('[data-output]').src===frames[2].encoded,'frame pair did not change');
   el('[data-zoom]').click();
   check(el('.bt-frame').classList.contains('zoom'),'zoom failed');
+  el('[data-compare-close]').click();
+  check(!viewer.open,'comparison did not close');
   // Keep the first encode alive long enough to exercise native suspension
   // even on fast Windows runners. Cancel it, then restore source resolution.
   el('[name=resize]').value='1080';
@@ -174,6 +184,9 @@ async function inWindow(paths,outputDir,trim,invalid) {
   el('[data-run]').click();await wait(()=>ui.operation && !el('[data-run]').disabled);
   el('[data-run]').click();await wait(()=>ui.paused || !ui.busy);
   check(ui.paused,'pause failed: '+el('[data-message]').textContent+' / '+ui.jobs.map(j=>j.error));
+  check(!el('[data-add]').disabled,'cannot add while paused');
+  await ui.addPaths([invalid]);
+  check(ui.jobs.at(-1).invalid,'unreadable input was accepted');
   const elapsed=ui.active.elapsed;
   await new Promise(r=>setTimeout(r,650));
   check(ui.active.elapsed===elapsed,'pause clock advanced');
@@ -182,13 +195,22 @@ async function inWindow(paths,outputDir,trim,invalid) {
   check(!ui.jobs.some(j=>j.output),'cancel published output');
   el('[name=resize]').value='source';
   el('[name=resize]').dispatchEvent(new Event('input',{bubbles:true}));
-  await ui.addPaths([invalid]);
-  check(ui.jobs.at(-1).invalid,'unreadable input was accepted');
-  el('[data-run]').click();await wait(()=>ui.jobs[0].speed>0 || !ui.busy);
+  check(!ui.jobs[0].trial && !start.disabled,'direct export required a trial');
+  const fill = job => parseFloat(job.row.style.getPropertyValue('--progress'));
+  let partial = false;
+  const observe = new MutationObserver(() => { if (fill(ui.jobs[0])>0 && fill(ui.jobs[0])<100) partial=true; });
+  observe.observe(ui.jobs[0].row,{attributes:true,attributeFilter:['style']});
+  start.click();await wait(()=>ui.operation);
+  check(!el('[data-add]').disabled,'cannot add while encoding');
+  const pending = ui.addPaths([paths[1],paths[0]]);
+  check(ui.jobs.length===3 && fill(ui.jobs[2])===0,'appended job or duplicate handling');
+  await pending;
   await wait(()=>!ui.busy);
+  observe.disconnect();
   check(ui.jobs.filter(j=>!j.invalid).every(j=>j.output),'export failure '+ui.jobs.map(j=>j.error));
+  check(partial && ui.jobs.filter(j=>j.output).every(j=>fill(j)===100),'row progress did not advance to completion');
   check(el('[data-percent]').textContent==='100%' && el('[data-total-eta]').textContent==='0:00','completion metrics');
-  ui.jobs.at(-1).row.querySelector('button').click();
+  ui.jobs.find(j=>j.invalid).row.querySelector('button').click();
   const report={frames:frames.length,estimate,outputs:ui.jobs.map(j=>j.output),elapsed:ui.jobs.map(j=>j.elapsed),variants:[]};
   ui.querySelector('.bt-row button').click();
   ui.setFolder(outputDir);

@@ -54,13 +54,15 @@
         <div class="bt-body">
           <main class="bt-main">
             <div class="bt-title"><h1 tabindex="-1">批量转码</h1><span>按顺序处理队列中的视频</span></div>
-            <section class="bt-view">
-              <div class="bt-section-head"><h2>画质对比</h2>
+            <button class="bt-compare-open" data-compare-open aria-haspopup="dialog" aria-controls="bt-comparison"><strong>画质对比</strong><span>展开 ›</span></button>
+            <dialog class="bt-view" id="bt-comparison" aria-labelledby="bt-compare-title">
+              <div class="bt-section-head"><h2 id="bt-compare-title">画质对比</h2><button data-compare-close autofocus>收起</button></div>
+              <div class="bt-view-controls">
+                <label class="bt-source">对比文件<select data-source></select></label>
                 <div class="bt-tools"><select data-sample aria-label="对比片段"></select>
                   <button data-zoom aria-label="切换两倍放大" aria-pressed="false">1×</button>
                   <button data-trial>试编码此文件</button></div>
               </div>
-              <label class="bt-source">对比文件<select data-source></select></label>
               <div class="bt-frame">
                 <img data-original alt="原始画面" hidden>
                 <div class="bt-encoded" hidden><img data-output alt="实际编码后的同一时间点"></div>
@@ -70,7 +72,7 @@
                 <span class="bt-empty-view">添加视频后，试编码以对比实际画面</span>
               </div>
               <div class="bt-caption"><span data-caption>前、中、后各取 5 秒；短于 15 秒的素材使用整段。</span></div>
-            </section>
+            </dialog>
             <section class="bt-queue">
               <div class="bt-section-head"><h2>任务队列 <small data-count></small></h2>
                 <button data-add>＋ 添加视频</button><input data-files type="file" multiple accept="video/*,.mkv,.m4v,.mxf,.ts,.flv,.wmv" hidden></div>
@@ -161,6 +163,9 @@
         }
       };
       this.el('[data-wipe]').oninput = e => this.el('.bt-frame').style.setProperty('--cut', e.target.value + '%');
+      const comparison = this.el('.bt-view');
+      this.el('[data-compare-open]').onclick = () => comparison.showModal();
+      this.el('[data-compare-close]').onclick = () => comparison.close();
       this.el('[data-source]').onchange = e => {
         this.previewJob = this.jobs[e.target.selectedIndex];
         this.render();
@@ -170,7 +175,7 @@
         this.renderComparison();
       };
       this.el('[data-trial]').onclick = () => this.runJobs('sample', [this.previewJob]);
-      this.el('[data-trial-all]').onclick = () => this.runJobs('sample', this.jobs.filter(j => !j.invalid && j.duration > 0));
+      this.el('[data-trial-all]').onclick = () => this.runJobs('sample', this.jobs);
       this.el('[data-cancel]').onclick = () => this.control('cancel');
       this.el('[data-zoom]').onclick = e => {
         const on = this.el('.bt-frame').classList.toggle('zoom');
@@ -186,8 +191,13 @@
       this.el('[data-origin]').onclick = () => this.setFolder('');
       this.el('[data-add]').onclick = async () => {
         if (!this.desktop) return this.el('[data-files]').click();
-        try { await this.addPaths(await window.api.batchFiles()); }
-        catch (error) { this.notify(String(error)); }
+        if (this.picking) return;
+        this.picking = window.api.batchFiles().catch(error => { this.notify(String(error)); return []; });
+        this.el('[data-add]').disabled = true;
+        const paths = await this.picking;
+        this.picking = null;
+        this.el('[data-add]').disabled = false;
+        await this.addPaths(paths);
       };
       this.el('[data-files]').onchange = e => {
         this.addFiles(Array.from(e.target.files));
@@ -199,7 +209,7 @@
       }
       this.el('[data-run]').onclick = () => {
         if (this.busy) return this.control(this.paused ? 'resume' : 'pause');
-        this.runJobs('encode', this.jobs.filter(j => !j.invalid && !j.output));
+        this.runJobs('encode', this.jobs);
       };
       this.progressReady = this.desktop ? window.api.onBatchProgress(e => this.onProgress(e)).catch(error => {
         this.progressError = String(error);
@@ -291,28 +301,29 @@
     }
 
     async addPaths(paths) {
-      if (this.busy) return;
       const key = p => window.api.platform === 'win32' ? p.toLowerCase() : p;
       const seen = new Set(this.jobs.map(j => key(j.path)));
-      const added = [];
+      let metadata = Promise.resolve();
       for (const path of paths) {
         if (!videoExt.test(path) || seen.has(key(path))) continue;
         seen.add(key(path));
         const job = {path,name:path.split(/[\\/]/).pop(),progress:0,encoded:0,elapsed:0,probing:true};
         this.jobs.push(job);
-        added.push(job);
+        job.metadataReady = metadata = metadata.then(() => this.readMetadata(job));
       }
       this.render();
-      for (const job of added) {
-        try {
-          const info = await window.api.probe(job.path);
-          if (!(info.width > 0 && info.height > 0)) throw new Error('未找到视频轨道');
-          Object.assign(job,{duration:info.durationSec || undefined,width:info.width,height:info.height,
-            size:info.size,hasAudio:Boolean(info.acodec)});
-        } catch (e) { job.error = job.invalid = String(e); }
-        job.probing = false;
-        this.render();
-      }
+      await metadata;
+    }
+
+    async readMetadata(job) {
+      try {
+        const info = await window.api.probe(job.path);
+        if (!(info.width > 0 && info.height > 0)) throw new Error('未找到视频轨道');
+        Object.assign(job,{duration:info.durationSec || undefined,width:info.width,height:info.height,
+          size:info.size,hasAudio:Boolean(info.acodec)});
+      } catch (e) { job.error = job.invalid = String(e); }
+      job.probing = false;
+      this.render();
     }
 
     async runJobs(mode, jobs) {
@@ -323,12 +334,25 @@
       this.paused = false;
       this.notify('');
       const failures = [];
+      const canceled = new Promise(resolve => { this.signalCancel = resolve; });
       let completed = 0;
       this.render();
       try {
         await this.progressReady;
         if (this.progressError) throw new Error(this.progressError);
-        for (const job of jobs) {
+        for (let index = 0; !this.stopping; index++) {
+          // A picker opened before the last file finished still belongs to this batch.
+          if (index === jobs.length && jobs === this.jobs && this.picking) {
+            this.renderQueue();
+            await Promise.race([this.picking, canceled]);
+          }
+          const job = jobs[index];
+          if (this.stopping || !job) break;
+          if (job.probing) {
+            this.renderQueue();
+            await Promise.race([job.metadataReady, canceled]);
+          }
+          if (job.invalid || (mode === 'sample' ? !job.duration : job.output)) continue;
           if (this.hold && !this.stopping) {
             this.paused = true;
             await new Promise(resolve => { this.releaseHold = resolve; this.renderQueue(); });
@@ -387,6 +411,7 @@
       } catch (error) { this.notify(String(error)); }
       finally {
         this.busy = null;
+        this.signalCancel = null;
         this.stopping = false;
         this.render();
       }
@@ -418,6 +443,10 @@
 
     async control(action) {
       if (this.controlling) return;
+      if (action === 'cancel') {
+        this.stopping = true;
+        this.signalCancel?.();
+      }
       if (this.releaseHold) {
         this.stopping = action === 'cancel';
         this.hold = false;
@@ -428,7 +457,6 @@
       if (!op) return;
       this.hold = action === 'pause';
       this.controlling = true;
-      if (action === 'cancel') this.stopping = true;
       this.renderQueue();
       try {
         await op.control(action);
@@ -556,7 +584,6 @@
       const running = Boolean(this.busy);
       for (const control of this.querySelectorAll('[data-form] [name]')) control.disabled = running;
       this.el('[data-reset]').disabled = running;
-      this.el('[data-add]').disabled = running;
       this.el('[data-quality]').hidden = average;
       this.el('[data-rate-field]').hidden = !average;
       this.el('[data-crf]').textContent = this.field('crf').value;
@@ -622,6 +649,8 @@
         }
         const isActive = job === active;
         job.row.classList.toggle('active', isActive);
+        const fill = job.output ? 100 : job.canceled || job.error ? 0 : job.progress * 100;
+        job.row.style.setProperty('--progress', fill + '%');
         job.row.querySelector('small').textContent = [job.height && job.height + 'p',
           job.size != null && bytes(job.size)].filter(Boolean).join('  ·  ');
         const info = job.row.querySelector('small');
@@ -660,12 +689,12 @@
       const encoding = this.busy === 'encode' && !this.paused;
       this.el('[data-live]').textContent = encoding && active?.rate ? active.rate.toFixed(2) + ' Mbps' : '—';
       this.el('[data-velocity]').textContent = encoding && active?.speed ? active.speed.toFixed(2) + '×' : '—';
-      const runnable = this.jobs.some(j=>!j.output && !j.invalid) && !this.jobs.some(j=>j.probing);
+      const runnable = this.jobs.some(j=>!j.output && !j.invalid && !j.probing);
       this.el('[data-run]').disabled = running ? this.controlling || this.stopping || this.busy === 'sample' || !(this.operation || this.releaseHold) :
         !this.ready || !this.valid() || !runnable;
       this.el('[data-run]').textContent = running ? this.paused ? '▶ 继续转码' : 'Ⅱ 暂停转码' : done ? '转码完成' : '▶ 开始转码';
       this.el('[data-cancel]').hidden = !running;
-      this.el('[data-cancel]').disabled = this.controlling || this.stopping || !(this.operation || this.releaseHold);
+      this.el('[data-cancel]').disabled = this.controlling || this.stopping;
     }
   }
   customElements.define('qt-batch', BatchWorkbench);
