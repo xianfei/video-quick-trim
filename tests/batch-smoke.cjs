@@ -24,7 +24,9 @@ async function test() {
   const tauri = process.argv[2] === 'tauri';
   const executable = process.argv[3] || require('electron');
   const profile = path.join(dir,'profile');
-  const args = tauri ? [] : ['--remote-debugging-port='+port,'--user-data-dir='+profile,...(process.env.QT_PACKAGED ? [] : ['.'])];
+  // Exercise live queue controls even when the desktop test window is occluded.
+  const args = tauri ? [] : ['--disable-background-timer-throttling','--disable-backgrounding-occluded-windows',
+    '--disable-renderer-backgrounding','--remote-debugging-port='+port,'--user-data-dir='+profile,...(process.env.QT_PACKAGED ? [] : ['.'])];
   const env = {...process.env,PATH:path.dirname(ffmpeg)+path.delimiter+process.env.PATH,
     WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS:'--remote-debugging-port='+port, WEBVIEW2_USER_DATA_FOLDER:profile};
   const encode = args => execFileSync(ffmpeg,['-v','error','-nostdin',...args],{timeout:90000,windowsHide:true});
@@ -97,6 +99,7 @@ async function test() {
     assert.notEqual(report.estimate,'—');
     assert.equal(report.outputs.length,2);
     assert.equal(fs.readFileSync(sentinel,'utf8'),'keep');
+    assert(!fs.existsSync(path.join(dir,'trim-regression-av1.mp4')),'removed job wrote an output');
     const trimInfo = require('node:child_process').spawnSync(ffmpeg,['-hide_banner','-i',trim],{encoding:'utf8'});
     assert.match(trimInfo.stderr,/Duration: 00:00:0[12]\./);
     for(const output of report.outputs) {
@@ -193,6 +196,8 @@ async function inWindow(paths,outputDir,trim,invalid) {
   el('[data-trial-all]').click();await wait(()=>!ui.busy);
   const frames=ui.jobs[0].trial?.frames;
   check(frames?.length===3,'sample failure '+ui.jobs[0].trialError);
+  const curve = job => job.row.querySelector('.bt-line').getAttribute('d');
+  check(!curve(ui.jobs[0]),'trial samples appeared in the full encode chart');
   check(!viewer.open,'trial unexpectedly opened the viewer');
   el('[data-compare-open]').click();
   const frameRect = el('.bt-frame').getBoundingClientRect();
@@ -219,24 +224,44 @@ async function inWindow(paths,outputDir,trim,invalid) {
   await new Promise(r=>setTimeout(r,650));
   check(ui.active.elapsed===elapsed,'pause clock advanced');
   el('[data-run]').click();await wait(()=>!ui.paused);
+  await wait(()=>curve(ui.jobs[0]) || !ui.busy);
+  check(ui.busy && ui.jobs[0].strip.points.at(-1).t < ui.jobs[0].duration,'missing live partial curve');
   el('[data-cancel]').click();await wait(()=>!ui.busy);
   check(!ui.jobs.some(j=>j.output),'cancel published output');
   el('[name=resize]').value='source';
   el('[name=resize]').dispatchEvent(new Event('input',{bubbles:true}));
   check(!ui.jobs[0].trial && !start.disabled,'direct export required a trial');
-  const fill = job => parseFloat(job.row.style.getPropertyValue('--progress'));
-  let partial = false;
-  const observe = new MutationObserver(() => { if (fill(ui.jobs[0])>0 && fill(ui.jobs[0])<100) partial=true; });
-  observe.observe(ui.jobs[0].row,{attributes:true,attributeFilter:['style']});
-  start.click();await wait(()=>ui.operation);
+  check(!curve(ui.jobs[0]),'previous bitrate samples survived a settings change');
+  start.click();
+  // The progress listener is already ready. Add files on the first microtask,
+  // before an occluded window's throttled timers can miss this short encode.
+  await Promise.resolve();
+  check(ui.operation,'direct export did not start');
   check(!el('[data-add]').disabled,'cannot add while encoding');
-  const pending = ui.addPaths([paths[1],paths[0]]);
-  check(ui.jobs.length===3 && fill(ui.jobs[2])===0,'appended job or duplicate handling');
+  const pending = ui.addPaths([trim,paths[1],paths[0]]);
+  check(ui.jobs.length===4 && !curve(ui.jobs[3]),'appended job or duplicate handling');
+  const remove = ui.jobs[2].row.querySelector('button');
+  check(!remove.disabled && ui.active.row.querySelector('button').disabled,'pending and active removal states');
+  remove.click();
+  check(ui.jobs.length===3 && ui.jobs[2].path===paths[1],'removing a pending job skipped its neighbor');
   await pending;
   await wait(()=>!ui.busy);
-  observe.disconnect();
   check(ui.jobs.filter(j=>!j.invalid).every(j=>j.output),'export failure '+ui.jobs.map(j=>j.error));
-  check(partial && ui.jobs.filter(j=>j.output).every(j=>fill(j)===100),'row progress did not advance to completion');
+  for (const job of ui.jobs.filter(j=>j.output)) {
+    const row=job.row;
+    check(curve(job).includes(' L1000.00 ') && row.querySelector('.bt-area').getAttribute('d').endsWith('Z'),'completed curve did not span the file');
+    const chart=row.querySelector('.bt-bitrate'), cursor=chart.querySelector('.bt-cursor');
+    const rect=chart.getBoundingClientRect();
+    const hover=(event, fraction)=>chart.dispatchEvent(new PointerEvent(event,{clientX:rect.left + rect.width*fraction}));
+    hover('pointerenter',0.25);
+    check(!cursor.hidden && /bps/.test(cursor.textContent),'bitrate did not appear on pointer entry');
+    const x=parseFloat(cursor.style.left);
+    hover('pointermove',0.8);
+    check(parseFloat(cursor.style.left)>x+50 && Number.isFinite(parseFloat(cursor.style.top)),'marker did not follow pointer');
+    check(cursor.querySelector('.bt-readout').getBoundingClientRect().right<=rect.right,'readout overflowed the chart');
+    hover('pointerleave',0.8);
+    check(cursor.hidden && job.strip.points.some(p=>p.bytes>0 && p.t>0),'invalid chart or lingering pointer');
+  }
   check(el('[data-percent]').textContent==='100%' && el('[data-total-eta]').textContent==='0:00','completion metrics');
   ui.jobs.find(j=>j.invalid).row.querySelector('button').click();
   const report={frames:frames.length,estimate,outputs:ui.jobs.map(j=>j.output),elapsed:ui.jobs.map(j=>j.elapsed),variants:[]};

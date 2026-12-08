@@ -93,12 +93,16 @@ qt-batch .bt-compare-open {
 .bt-section-head small { color: #b7b8ba; font: 11px var(--bt-mono); margin-left: 4px; background: #303133; border-radius: 4px; padding: 2px 6px; }
 .bt-list { border: 1px solid var(--bt-line); border-radius: 8px; overflow: hidden; }
 .bt-list:empty::before { content: attr(data-empty); display: block; padding: 20px; text-align: center; color: var(--bt-muted); }
-.bt-row {
-  --progress: 0%; display: flex; align-items: center; gap: 11px; padding: 7px 12px; min-height: 46px; isolation: isolate;
-  background: linear-gradient(to right, #f2dfa7 var(--progress), #141516 var(--progress));
-}
-/* Keep the same text legible on both sides as the fill passes underneath it. */
-.bt-row > * { mix-blend-mode: difference; }
+.bt-row { background: #191a1b; }
+.bt-row-head { display: flex; align-items: center; gap: 11px; padding: 7px 12px 0; }
+.bt-bitrate { position: relative; height: 30px; }
+.bt-bitrate svg { display: block; width: 100%; height: 100%; }
+.bt-cursor { position: absolute; pointer-events: none; z-index: 1; }
+.bt-cursor::before { content: ''; position: absolute; width: 6px; height: 6px;
+  transform: translate(-50%, -50%); border-radius: 50%; background: #fff1c7; box-shadow: 0 0 0 1px #665b3d; }
+.bt-readout { position: absolute; left: 7px; bottom: 6px; padding: 4px 6px; border-radius: 4px;
+  color: #fff1cd; background: #303031; box-shadow: 0 1px 4px #0007; white-space: nowrap; font: 11px/1.3 var(--bt-mono); }
+.bt-cursor.align-left .bt-readout { left: auto; right: 7px; }
 .bt-row + .bt-row { border-top: 1px solid var(--bt-line); }
 .bt-film { display: grid; place-items: center; flex: 0 0 28px; height: 23px; color: #c9c5b9; border: 1px solid #64635c; border-top: 3px dotted #67665f; border-radius: 3px; font-size: 12px; }
 .bt-file { flex: 1; min-width: 0; }
@@ -172,7 +176,7 @@ qt-batch button.bt-run:disabled { color: var(--bt-muted); background: var(--bt-c
 .bt-clockline span { white-space: nowrap; }
 .bt-total .bt-clockline b { color: #e0dfda; font-size: inherit; }
 @media (min-width: 631px) and (max-width: 830px), (max-width: 520px) {
-  .bt-row { display: grid; grid-template-columns: minmax(0,1fr) auto auto; gap: 4px 8px; }
+  .bt-row-head { display: grid; grid-template-columns: minmax(0,1fr) auto auto; gap: 4px 8px; }
   .bt-row .bt-film { display: none; }
   .bt-file-clocks { grid-column: 1 / -1; grid-row: 2; display: flex; flex-wrap: wrap; gap: 2px 12px; }
   .bt-file { grid-column: 1; }

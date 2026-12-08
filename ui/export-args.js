@@ -221,7 +221,8 @@
     if (v.fps) args.push('-r', String(v.fps));
     if (a.mode === 'remove') args.push('-an');
     else args.push('-c:a', 'aac', '-profile:a', 'aac_low', '-b:a', a.bitrate, '-ac', '2', '-ar', '48000');
-    args.push('-sn', '-dn');
+    // Let progress report muxed bytes before the output IO buffer fills.
+    args.push('-sn', '-dn', '-flush_packets', '1');
     if (MP4_OR_MOV.test(outPath)) args.push('-movflags', '+faststart');
     return [...args, outPath];
   }

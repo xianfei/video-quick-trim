@@ -16,6 +16,116 @@
   const bytes = (n) => n >= 1e9 ? (n / 1e9).toFixed(2) + ' GB' : (n >= 1e6 ? (n / 1e6).toFixed(n < 10e6 ? 1 : 0) + ' MB' : Math.max(1,Math.round(n/1000)) + ' kB');
   const videoExt = /\.(mp4|mov|mkv|m4v|avi|webm|m2?ts|flv|wmv|mpg|mpeg|mxf)$/i;
 
+  // Keep cumulative muxed bytes at media timestamps. Long files use wider
+  // intervals so each chart stays bounded regardless of encoder speed.
+  class BitrateStrip {
+    constructor(row) {
+      const chart = row.querySelector('.bt-bitrate');
+      this.area = chart.querySelector('.bt-area');
+      this.line = chart.querySelector('.bt-line');
+      this.cursor = chart.querySelector('.bt-cursor');
+      this.readout = chart.querySelector('.bt-readout');
+      this.chart = chart;
+      const gradient = chart.querySelector('linearGradient');
+      gradient.id = 'bt-rate-' + (++BitrateStrip.nextId);
+      this.area.setAttribute('fill', 'url(#' + gradient.id + ')');
+      chart.onpointerenter = chart.onpointermove = e => {
+        this.pointerX = e.clientX;
+        this.updateCursor();
+      };
+      chart.onpointerleave = chart.onpointercancel = () => {
+        this.pointerX = null;
+        this.cursor.hidden = true;
+      };
+      this.reset();
+    }
+
+    reset() {
+      this.points = [];
+      this.bin = 0;
+      this.dirty = true;
+      this.vertices = [];
+      this.cursor.hidden = true;
+    }
+
+    record(seconds, bytes, duration) {
+      const t = duration > 0 ? Math.min(duration, seconds) : seconds;
+      const last = this.points.at(-1);
+      if (!Number.isFinite(t) || !Number.isFinite(bytes) ||
+          t <= (last?.t || 0) || bytes <= (last?.bytes || 0)) return;
+      const rate = (bytes - (last?.bytes || 0)) * 8e-6 / (t - (last?.t || 0));
+      this.bin ||= (duration || 60) / 768;
+      if (last && Math.floor(t / this.bin) === Math.floor(last.t / this.bin)) {
+        this.points.pop();
+      }
+      this.points.push({t, bytes});
+      if (this.points.length > 1024) {
+        // A source without duration can outgrow its initial time scale.
+        this.bin = t / 512;
+        this.points = this.points.filter((p, i, a) => i === a.length - 1 ||
+          Math.floor(p.t / this.bin) !== Math.floor(a[i + 1].t / this.bin));
+      }
+      this.dirty = true;
+      return rate;
+    }
+
+    intervalRate(i) {
+      const {t, bytes} = this.points[i];
+      const prev = this.points[i - 1];
+      return (bytes - (prev?.bytes || 0)) * 8e-6 / (t - (prev?.t || 0));
+    }
+
+    y(rate) {
+      return 29 - 28 * rate / this.peak;
+    }
+
+    updateCursor() {
+      const bounds = this.chart.getBoundingClientRect();
+      const fraction = (this.pointerX - bounds.left) / bounds.width;
+      const t = fraction * this.span;
+      const right = this.vertices.findIndex(p => p.t >= t);
+      if (right < 0 || fraction < 0 || fraction > 1) {
+        this.cursor.hidden = true;
+        return;
+      }
+      // Use the same vertices as the SVG so the dot stays on the drawn line.
+      const b = this.vertices[right], a = this.vertices[right - 1] || b;
+      const rate = a.t === b.t ? b.rate : a.rate + (b.rate - a.rate) * (t - a.t) / (b.t - a.t);
+      this.cursor.style.left = (fraction * 100) + '%';
+      this.cursor.style.top = (this.y(rate) / 30 * 100) + '%';
+      this.cursor.classList.toggle('align-left', fraction > 0.5);
+      this.readout.textContent = time(t) + ' · ' + (rate < 1 ?
+        Math.round(rate * 1000) + ' kbps' : rate.toFixed(2) + ' Mbps');
+      this.cursor.hidden = false;
+    }
+
+    render(duration, complete) {
+      const span = duration || this.points.at(-1)?.t || 0;
+      if (!this.dirty && this.span === span && this.complete === complete) return;
+      this.dirty = false;
+      this.span = span;
+      this.complete = complete;
+      const rates = this.points.map((_, i) => this.intervalRate(i));
+      this.peak = Math.max(0.001, ...rates);
+      this.chart.setAttribute('aria-label', rates.length ?
+        '输出码率曲线，最近区间 ' + rates.at(-1).toFixed(2) + ' Mbps，视频时间 ' + time(span) : '等待输出码率数据');
+      this.vertices = [];
+      if (rates.length) {
+        this.vertices = this.points.map((p, i) => ({
+          t: ((this.points[i - 1]?.t || 0) + p.t) / 2, rate: rates[i]
+        }));
+        this.vertices.unshift({t: 0, rate: rates[0]});
+        this.vertices.push({t: complete ? span : this.points.at(-1).t, rate: rates.at(-1)});
+      }
+      const path = this.vertices.map((p, i) => (i ? ' L' : 'M') +
+        (1000 * p.t / span).toFixed(2) + ' ' + this.y(p.rate).toFixed(2)).join('');
+      this.area.setAttribute('d', path ? path + ' V30 H0 Z' : '');
+      this.line.setAttribute('d', path);
+      if (this.pointerX != null) this.updateCursor();
+    }
+  }
+  BitrateStrip.nextId = 0;
+
   function commandText(args, windows) {
     const quote = arg => {
       if (/^[-a-zA-Z0-9_./:+,=]+$/.test(arg)) return arg;
@@ -283,6 +393,7 @@
       if (dir === this.outputDir) return;
       this.outputDir = dir;
       for (const job of this.jobs) {
+        job.strip?.reset();
         Object.assign(job,{output:null,canceled:false,progress:0,encoded:0,elapsed:0,speed:0,rate:0,error:job.invalid || ''});
       }
       this.render();
@@ -290,6 +401,7 @@
 
     clearProgress() {
       for (const job of this.jobs) {
+        job.strip?.reset();
         Object.assign(job,{progress:0,encoded:0,elapsed:0,output:null,trial:null,canceled:false,frameIndex:0,
           speed:0,rate:0,error:job.invalid || '',trialError:''});
       }
@@ -320,6 +432,7 @@
     }
 
     async readMetadata(job) {
+      if (!this.jobs.includes(job)) return;
       try {
         const info = await window.api.probe(job.path);
         if (!(info.width > 0 && info.height > 0)) throw new Error('未找到视频轨道');
@@ -344,31 +457,44 @@
       try {
         await this.progressReady;
         if (this.progressError) throw new Error(this.progressError);
-        for (let index = 0; !this.stopping; index++) {
+        const visited = new Set();
+        while (!this.stopping) {
+          const job = jobs.find(item => !visited.has(item) && this.jobs.includes(item));
           // A picker opened before the last file finished still belongs to this batch.
-          if (index === jobs.length && jobs === this.jobs && this.picking) {
+          if (!job && jobs === this.jobs && this.picking) {
             this.renderQueue();
             await Promise.race([this.picking, canceled]);
+            continue;
           }
-          const job = jobs[index];
-          if (this.stopping || !job) break;
+          if (!job) break;
+          visited.add(job);
           if (job.probing) {
             this.renderQueue();
-            await Promise.race([job.metadataReady, canceled]);
+            const removed = new Promise(resolve => { job.wakeOnRemoval = resolve; });
+            await Promise.race([job.metadataReady, canceled, removed]);
+            delete job.wakeOnRemoval;
           }
+          if (!this.jobs.includes(job)) continue;
           if (job.invalid || (mode === 'sample' ? !job.duration : job.output)) continue;
           if (this.hold && !this.stopping) {
             this.paused = true;
-            await new Promise(resolve => { this.releaseHold = resolve; this.renderQueue(); });
+            await new Promise(resolve => {
+              this.releaseHold = job.wakeOnRemoval = resolve;
+              this.renderQueue();
+            });
+            delete job.wakeOnRemoval;
             this.releaseHold = null;
             this.paused = false;
           }
           if (this.stopping) break;
+          if (!this.jobs.includes(job)) continue;
           this.active = job;
           const trial = mode === 'sample';
           job.trialError = '';
-          if (!trial) Object.assign(job,{error:'',canceled:false,encoded:0,progress:0,elapsed:0,rate:0,speed:0});
-          this.lastBytes = this.lastMedia = 0;
+          if (!trial) {
+            Object.assign(job,{error:'',canceled:false,encoded:0,progress:0,elapsed:0,rate:0,speed:0});
+            job.strip.reset();
+          }
           this.clockStart = performance.now();
           this.clockBase = 0;
           this.operation = new window.QTBatchOperation(window.api,this.optionsFor(job),trial);
@@ -390,6 +516,7 @@
               }
             } else {
               this.updateClock();
+              job.strip.record(job.duration || job.encoded, result.bytes, job.duration);
               Object.assign(job,{output:result.output,bytes:result.bytes,progress:1,encoded:job.duration || job.encoded});
               if (job.elapsed && job.encoded) job.speed = job.encoded / job.elapsed;
             }
@@ -438,11 +565,8 @@
       this.updateClock();
       if (job.elapsed > 0 && job.encoded > 0) job.speed = job.encoded / job.elapsed;
       const bytes = Number(stats.total_size);
-      if (Number.isFinite(bytes) && bytes > this.lastBytes && media > this.lastMedia) {
-        job.rate = (bytes-this.lastBytes)*8/(media-this.lastMedia)/1e6;
-        this.lastBytes = bytes;
-        this.lastMedia = media;
-      } else if (!job.rate) job.rate = parseFloat(stats.bitrate)/1000 || 0;
+      const sampleEnd = stats.progress === 'end' && job.duration ? job.duration : media;
+      job.rate = job.strip.record(sampleEnd, bytes, job.duration) ?? job.rate;
       this.renderQueue();
     }
 
@@ -644,10 +768,19 @@
         if (!job.row) {
           job.row = document.createElement('div');
           job.row.className = 'bt-row';
-          job.row.innerHTML = '<span class="bt-film" aria-hidden="true">▷</span><div class="bt-file"><b></b><small></small></div><div class="bt-file-clocks"><span title="已编码的媒体时长 / 源视频时长">已编码 / 视频时长 <b data-media></b></span><span title="已用和剩余仅计算此文件的编码用时">已用 <b data-spent></b> · 剩余 <b data-left></b></span></div><span class="bt-state"></span><button aria-label="移除任务">×</button>';
+          job.row.innerHTML = '<div class="bt-row-head"><span class="bt-film" aria-hidden="true">▷</span><div class="bt-file"><b></b><small></small></div><div class="bt-file-clocks"><span title="已编码的媒体时长 / 源视频时长">已编码 / 视频时长 <b data-media></b></span><span title="已用和剩余仅计算此文件的编码用时">已用 <b data-spent></b> · 剩余 <b data-left></b></span></div><span class="bt-state"></span><button aria-label="移除任务">×</button></div>';
           job.row.querySelector('b').textContent = job.name;
+          job.row.insertAdjacentHTML('beforeend', `<div class="bt-bitrate" role="img">
+            <svg viewBox="0 0 1000 30" preserveAspectRatio="none" aria-hidden="true">
+              <defs><linearGradient x1="0" x2="0" y1="0" y2="1"><stop stop-color="#ffe8a5" stop-opacity=".95"/><stop offset="1" stop-color="#dac081" stop-opacity=".18"/></linearGradient></defs>
+              <path class="bt-area"/><path class="bt-line" fill="none" stroke="#f8dfa0" stroke-width="1.25" vector-effect="non-scaling-stroke"/>
+            </svg><span class="bt-cursor" aria-hidden="true" hidden><span class="bt-readout"></span></span></div>`);
+          job.strip = new BitrateStrip(job.row);
           job.row.querySelector('button').onclick = () => {
-            this.jobs.splice(this.jobs.indexOf(job), 1);
+            const index = this.jobs.indexOf(job);
+            if (index < 0 || (this.busy && (job === this.active || job.output))) return;
+            this.jobs.splice(index, 1);
+            job.wakeOnRemoval?.();
             job.row.remove();
             this.render();
             this.el('[data-add]').focus();
@@ -656,8 +789,7 @@
         }
         const isActive = job === active;
         job.row.classList.toggle('active', isActive);
-        const fill = job.output ? 100 : job.canceled || job.error ? 0 : job.progress * 100;
-        job.row.style.setProperty('--progress', fill + '%');
+        job.strip.render(job.duration, Boolean(job.output));
         job.row.querySelector('small').textContent = [job.height && job.height + 'p',
           job.size != null && bytes(job.size)].filter(Boolean).join('  ·  ');
         const info = job.row.querySelector('small');
@@ -675,7 +807,7 @@
         else if (job.output) status = '✓ 完成';
         else if (job.trialError) status = '试编码失败';
         job.row.querySelector('.bt-state').textContent = status;
-        job.row.querySelector('button').disabled = running;
+        job.row.querySelector('button').disabled = running && (isActive || Boolean(job.output));
       }
       list.dataset.empty = this.jobs.length ? '' : '添加视频以建立队列';
       this.el('[data-count]').textContent = this.jobs.length;
