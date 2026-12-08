@@ -460,6 +460,7 @@ window.addEventListener('keydown', (e) => {
   if (editor.classList.contains('hidden')) return;
   // When a settings dialog is open, only Escape (to close it) is handled.
   const openModalEl = document.querySelector('.modal:not(.hidden)');
+  if (openModalEl?.id === 'ffmpeg-modal') return; // Native dialog handles Escape.
   if (openModalEl) { if (e.key === 'Escape') closeModal(openModalEl); return; }
   if (e.key === ' ') { e.preventDefault(); togglePlay(); }
   else if (e.key === 'ArrowLeft') { e.preventDefault(); video.currentTime = Math.max(0, video.currentTime - (e.shiftKey ? 1 : 0.1)); updatePlayhead(); }
@@ -478,6 +479,7 @@ batch.addEventListener('batch-close', () => {
   dropzone.classList.remove('hidden');
   $('batch-open').focus();
 });
+batch.addEventListener('batch-ffmpeg-settings', presentFfmpegModal);
 $('open-btn').addEventListener('click', openFile);
 $('close-btn').addEventListener('click', () => {
   video.pause();
@@ -521,18 +523,25 @@ const ffStatusText = $('ff-status-text');
 const ffPath = $('ff-path');
 const ffNote = $('ff-note');
 const ffDesc = $('ff-desc');
+const ffError = $('ff-error');
 const ffDoneBtn = $('ff-done');
 const ffDownloadBtn = $('ff-download');
 const ffPickBtn = $('ff-pick');
 
 let ffDownloading = false;
-function showFfmpegModal() { if (ffModal) ffModal.classList.remove('hidden'); }
-function hideFfmpegModal() { if (ffModal) ffModal.classList.add('hidden'); }
+function hideFfmpegModal() {
+  ffModal.close();
+  ffModal.classList.add('hidden');
+}
+function showFfmpegError(message) {
+  ffError.textContent = message;
+  ffError.classList.remove('hidden');
+}
 
 const FF_SOURCE_LABEL = {
   bundled: '内置 ffmpeg（随应用打包）',
   downloaded: '已下载的 ffmpeg（应用数据目录）',
-  system: '系统 ffmpeg'
+  system: '系统 FFmpeg', manual: '手动指定的 FFmpeg'
 };
 
 // Populate the modal from the current ffmpeg state: when it's already available
@@ -543,14 +552,14 @@ async function renderFfmpegModal() {
   try { if (window.api.ffmpegInfo) info = await window.api.ffmpegInfo(); } catch (_) {}
 
   if (info.available) {
-    ffTitle.textContent = 'ffmpeg 设置';
+    ffTitle.textContent = 'FFmpeg 设置';
     ffStatus.classList.remove('hidden', 'warn');
     ffStatus.classList.add('ok');
     ffStatusText.textContent = '正在使用：' + (FF_SOURCE_LABEL[info.source] || 'ffmpeg');
     ffPath.textContent = info.ffmpeg || '';
     ffNote.classList.toggle('hidden', !!info.ffprobe);
     ffNote.textContent = info.ffprobe ? '' : '未找到 ffprobe —— 时长/分辨率会回退到解析 ffmpeg 输出。';
-    ffDesc.textContent = '已就绪，可直接裁剪导出。如需更换，可重新下载或指定其他 ffmpeg。';
+    ffDesc.textContent = '裁剪和批量转码共用此 FFmpeg。';
     ffDoneBtn.classList.remove('hidden');
     ffDownloadBtn.textContent = '重新下载 FFmpeg';
     ffDownloadBtn.classList.remove('btn-primary'); ffDownloadBtn.classList.add('btn-secondary');
@@ -573,10 +582,13 @@ async function renderFfmpegModal() {
 // Reset to the actions view, refresh the status, then show. Used by both the
 // auto prompt (ffmpeg missing) and the ⋯ → 设置 ffmpeg… menu item.
 async function presentFfmpegModal() {
+  if (ffDownloading || ffModal.open) return;
+  ffError.classList.add('hidden');
   ffActions.classList.remove('hidden');
   ffProgressWrap.classList.add('hidden');
   await renderFfmpegModal();
-  showFfmpegModal();
+  ffModal.classList.remove('hidden');
+  if (!ffModal.open) ffModal.showModal();
 }
 
 // The ffmpeg modal closes on backdrop click or 完成, but never mid-download.
@@ -584,12 +596,20 @@ if (ffModal) ffModal.addEventListener('click', (e) => {
   if (e.target === ffModal && !ffDownloading) hideFfmpegModal();
 });
 if (ffDoneBtn) ffDoneBtn.addEventListener('click', hideFfmpegModal);
+ffModal.addEventListener('cancel', event => {
+  event.preventDefault();
+  if (!ffDownloading) hideFfmpegModal();
+});
 
-function onFfmpegReady() {
+function onFfmpegReady(changed = false) {
   ffmpegReady = true;
   ffmpegMissing = false;
   hideFfmpegModal();
-  loadHwEncoders();
+  loadHwEncoders(changed);
+  if (changed && batch.jobs) {
+    for (const job of batch.jobs) { job.trial = null; job.trialError = ''; job.frameIndex = 0; }
+    batch.loadEncoders();
+  }
   // "设置 ffmpeg…" is only meaningful where ffmpeg isn't bundled (Tauri).
   if (window.api.downloadFfmpeg) { const m = document.getElementById('adv-ffmpeg'); if (m) m.classList.remove('hidden'); }
   if (pendingLoadPath) { const p = pendingLoadPath; pendingLoadPath = null; loadVideo(p); }
@@ -606,6 +626,8 @@ function onFfmpegReady() {
 })();
 
 if (ffDownloadBtn) ffDownloadBtn.addEventListener('click', async () => {
+  ffError.classList.add('hidden');
+  ffBar.classList.remove('indeterminate');
   ffActions.classList.add('hidden');
   ffProgressWrap.classList.remove('hidden');
   ffBar.style.width = '0%';
@@ -619,22 +641,23 @@ if (ffDownloadBtn) ffDownloadBtn.addEventListener('click', async () => {
     await window.api.downloadFfmpeg();
     if (off) off();
     ffDownloading = false;
-    onFfmpegReady();
+    onFfmpegReady(true);
   } catch (err) {
     if (off) off();
     ffDownloading = false;
     ffProgressWrap.classList.add('hidden');
     ffActions.classList.remove('hidden');
-    toast('下载失败：' + (err && err.message ? err.message : err), true);
+    showFfmpegError('下载失败：' + (err && err.message ? err.message : err));
   }
 });
 
 if (ffPickBtn) ffPickBtn.addEventListener('click', async () => {
+  ffError.classList.add('hidden');
   try {
     const ok = await window.api.pickAndSetFfmpeg();
-    if (ok) onFfmpegReady();
+    if (ok) onFfmpegReady(true);
   } catch (err) {
-    toast(err && err.message ? err.message : String(err), true);
+    showFfmpegError(err && err.message ? err.message : String(err));
   }
 });
 
@@ -852,23 +875,31 @@ syncReencodeUI();
 // Inject this machine's working hardware encoders (auto-detected per platform)
 // into the codec dropdown. Hide the 硬件加速 preset if none are available.
 // Called once ffmpeg is ready (detection needs to run ffmpeg).
-let hwLoaded = false;
-function loadHwEncoders() {
-  if (hwLoaded) return;
-  hwLoaded = true;
+let hwRequest = 0;
+function loadHwEncoders(changed = false) {
+  if (hwRequest && !changed) return;
+  const request = ++hwRequest;
   window.api.hwEncoders().then((list) => {
+    if (request !== hwRequest) return;
+    const previous = [reVcodec.value, ccVcodec.value];
+    for (const select of [reVcodec, ccVcodec]) select.querySelectorAll('[data-hardware]').forEach(o => o.remove());
     HW_LIST = list || [];
     const vtBtn = document.querySelector('.preset[data-preset="vt"]');
-    if (!HW_LIST.length) { if (vtBtn) vtBtn.classList.add('hidden'); return; }
+    if (vtBtn) vtBtn.classList.toggle('hidden', !HW_LIST.length);
     const vp9opt = reVcodec.querySelector('option[value="libvpx-vp9"]');
     for (const enc of HW_LIST) {
       const opt = document.createElement('option');
+      opt.dataset.hardware = '';
       opt.value = enc.id;
       opt.textContent = enc.label;
       reVcodec.insertBefore(opt, vp9opt);
       ccVcodec.appendChild(opt.cloneNode(true)); // precise multi-cut uses the same encoders
     }
-  });
+    for (const [index, select] of [reVcodec, ccVcodec].entries()) {
+      if (Array.from(select.options).some(o => o.value === previous[index])) select.value = previous[index];
+    }
+    syncReencodeUI();
+  }).catch(() => {});
 }
 
 const PRESETS = {

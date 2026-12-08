@@ -83,9 +83,8 @@ async function test() {
     try {
       if (tauri && process.env.GITHUB_ACTIONS) {
         stage = 'managed FFmpeg download';
-        await evaluate('window.api.downloadFfmpeg()');
-        assert.equal((await evaluate('window.api.ffmpegInfo()')).source,'downloaded');
-        console.log('Verified managed FFmpeg download');
+        await evaluate('('+verifyFfmpegSettings.toString()+')()');
+        console.log('Verified system FFmpeg settings, managed download and updated status');
       }
       stage = 'queue and trim';
       const smokeArgs = [[video,second],outputDir,trim,invalid].map(x=>JSON.stringify(x)).join(',');
@@ -134,6 +133,33 @@ async function test() {
   }
 }
 
+async function verifyFfmpegSettings() {
+  const wait = async fn => {
+    const start = Date.now();
+    while (!fn()) {
+      if (Date.now()-start>150000) throw Error('FFmpeg settings timeout: '+document.getElementById('ff-error').textContent);
+      await new Promise(resolve => setTimeout(resolve,80));
+    }
+  };
+  document.getElementById('batch-open').click();
+  const ui = document.querySelector('qt-batch');
+  const modal = document.getElementById('ffmpeg-modal');
+  const open = async () => {
+    ui.querySelector('[data-tools]').click();
+    await wait(() => modal.open);
+    const current = await window.api.ffmpegInfo();
+    if (document.getElementById('ff-path').textContent!==current.ffmpeg) throw Error('Wrong FFmpeg path');
+    return current.source;
+  };
+  if (await open()!=='system' || !document.getElementById('ff-status-text').textContent.includes('系统')) throw Error('System tool not detected');
+  document.getElementById('ff-download').click();
+  await wait(() => !modal.open && ui.ready);
+  if (await open()!=='downloaded' || !document.getElementById('ff-status-text').textContent.includes('已下载')) throw Error('Managed tool not detected');
+  document.getElementById('ff-done').click();
+  if (modal.open || ui.hidden) throw Error('Did not return to batch');
+  ui.querySelector('[data-back]').click();
+}
+
 async function inWindow(paths,outputDir,trim,invalid) {
   const wait = async (fn,limit=120000) => {
     const start=Date.now();
@@ -150,6 +176,8 @@ async function inWindow(paths,outputDir,trim,invalid) {
   const ui=document.querySelector('qt-batch');
   const el=s=>ui.querySelector(s);
   await wait(()=>ui.ready);
+  check(!el('.bt-bar').textContent.includes('本地处理'),'unexpected processing badge');
+  check(el('[data-tools]').hidden===!window.api.pickAndSetFfmpeg,'settings availability');
   await ui.addPaths([paths[0]]);
   const viewer = el('.bt-view');
   const start = el('[data-run]');

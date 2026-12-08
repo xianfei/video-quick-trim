@@ -49,7 +49,7 @@
         <header class="bt-bar" data-tauri-drag-region>
           <strong class="bt-brand" data-tauri-drag-region><i aria-hidden="true"></i>Quick Trim</strong>
           <span class="bt-slash">/</span><span data-tauri-drag-region>批量转码</span>
-          <div class="bt-bar-end"><span class="bt-demo">本地处理</span><button data-tools hidden>选择 FFmpeg…</button><button data-back>返回首页</button></div>
+          <div class="bt-bar-end"><button data-tools hidden aria-haspopup="dialog">FFmpeg 设置…</button><button data-back>返回首页</button></div>
         </header>
         <div class="bt-body">
           <main class="bt-main">
@@ -132,11 +132,7 @@
       const back = this.el('[data-back]');
       back.hidden = !document.getElementById('batch-open');
       back.onclick = () => { this.hide(); this.dispatchEvent(new Event('batch-close')); };
-      this.el('[data-tools]').onclick = async () => {
-        try {
-          if (await window.api.pickAndSetFfmpeg()) { this.clearProgress(); await this.loadEncoders(); }
-        } catch (e) { this.notify(String(e)); }
-      };
+      this.el('[data-tools]').onclick = () => this.dispatchEvent(new Event('batch-ffmpeg-settings'));
       this.el('[data-reset]').onclick = () => this.reset();
       this.el('[data-form]').oninput = (event) => {
         if (!event.target.name) return;
@@ -256,8 +252,13 @@
     }
 
     async loadEncoders() {
+      const request = Symbol();
+      this.encoderRequest = request;
+      this.ready = false;
+      this.render();
       try {
         const list = await window.api.batchCodecs();
+        if (this.encoderRequest !== request) return;
         const supported = new Set(list.split(/\r?\n/).map(l => l.trim().split(/\s+/)[1]));
         const codec = this.field('codec');
         for (const option of codec.options) option.disabled = !supported.has(option.value);
@@ -271,7 +272,10 @@
         this.ready = Boolean(codec.value);
         if (!this.ready) this.notify('当前 FFmpeg 缺少支持的视频编码器。');
         else if (!supported.has('libsvtav1')) this.notify('此 FFmpeg 缺少 SVT-AV1，已列出可用编码器。');
-      } catch (e) { this.ready = false; this.notify('读取 FFmpeg 编码器失败：' + e); }
+      } catch (e) {
+        if (this.encoderRequest !== request) return;
+        this.notify('读取 FFmpeg 编码器失败：' + e);
+      }
       this.render();
     }
 

@@ -44,8 +44,6 @@ qt-batch fieldset:disabled :is(select,input) { opacity: 1; cursor: default; -web
 .bt-slash { color: #67686b; }
 .bt-bar-end, .bt-tools { display: flex; align-items: center; gap: 8px; -webkit-app-region: no-drag; }
 .bt-bar-end { margin-left: auto; gap: 15px; }
-.bt-demo { font-size: 11px; color: #d1c6a5; }
-.bt-demo::before { content: ''; display: inline-block; width: 6px; height: 6px; border-radius: 50%; background: var(--bt-accent); margin-right: 6px; }
 .bt-body { flex: 1 1 auto; min-height: 0; display: grid; grid-template-columns: minmax(0,1fr) clamp(282px,30vw,385px); }
 .bt-main, .bt-settings { overflow-y: auto; min-height: 0; scrollbar-width: thin; scrollbar-color: #515254 transparent; }
 .bt-main { padding: 19px clamp(18px,2.5vw,40px) 16px; }

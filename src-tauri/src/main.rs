@@ -32,6 +32,7 @@ struct ToolsState(Mutex<Option<Tools>>);
 #[derive(Clone)]
 struct Tools {
     ffmpeg: PathBuf,
+    source: &'static str,
     ffprobe: Option<PathBuf>, // may be absent (macOS auto-download ships ffmpeg only)
 }
 
@@ -299,7 +300,7 @@ fn resolve_tools(app: &tauri::AppHandle) -> Option<Tools> {
         return Some(t.clone());
     }
     if let Some(ffmpeg) = find_binary("ffmpeg") {
-        let tools = Tools { ffmpeg, ffprobe: find_binary("ffprobe") };
+        let tools = Tools { ffmpeg, source: "system", ffprobe: find_binary("ffprobe") };
         *guard = Some(tools.clone());
         return Some(tools);
     }
@@ -307,7 +308,7 @@ fn resolve_tools(app: &tauri::AppHandle) -> Option<Tools> {
         let ff = dir.join(exe_name("ffmpeg"));
         if ff.is_file() {
             let fp = dir.join(exe_name("ffprobe"));
-            let tools = Tools { ffmpeg: ff, ffprobe: fp.is_file().then_some(fp) };
+            let tools = Tools { ffmpeg: ff, source: "downloaded", ffprobe: fp.is_file().then_some(fp) };
             *guard = Some(tools.clone());
             return Some(tools);
         }
@@ -330,7 +331,7 @@ struct FfmpegInfo {
     available: bool,
     ffmpeg: Option<String>,
     ffprobe: Option<String>,
-    source: String, // "downloaded" (in app data) | "system" (PATH/common/manual) | "none"
+    source: &'static str,
 }
 
 // Where the currently-resolved ffmpeg comes from, so the setup modal can show it
@@ -339,21 +340,18 @@ struct FfmpegInfo {
 fn ffmpeg_info(app: tauri::AppHandle) -> FfmpegInfo {
     match resolve_tools(&app) {
         Some(t) => {
-            let downloaded = managed_dir(&app)
-                .ok()
-                .map_or(false, |dir| t.ffmpeg.starts_with(&dir));
             FfmpegInfo {
                 available: true,
                 ffmpeg: Some(t.ffmpeg.to_string_lossy().into_owned()),
                 ffprobe: t.ffprobe.as_ref().map(|p| p.to_string_lossy().into_owned()),
-                source: if downloaded { "downloaded" } else { "system" }.into(),
+                source: t.source,
             }
         }
         None => FfmpegInfo {
             available: false,
             ffmpeg: None,
             ffprobe: None,
-            source: "none".into(),
+            source: "none",
         },
     }
 }
@@ -432,7 +430,7 @@ async fn download_ffmpeg(app: tauri::AppHandle) -> Result<(), String> {
         make_executable(&fp);
     }
     *app.state::<ToolsState>().0.lock().unwrap() =
-        Some(Tools { ffmpeg: ff, ffprobe: fp.is_file().then_some(fp) });
+        Some(Tools { ffmpeg: ff, source: "downloaded", ffprobe: fp.is_file().then_some(fp) });
     Ok(())
 }
 
@@ -462,7 +460,7 @@ async fn pick_and_set_ffmpeg(app: tauri::AppHandle) -> Result<bool, String> {
         .map(|d| d.join(exe_name("ffprobe")))
         .filter(|p| p.is_file())
         .or_else(|| find_binary("ffprobe"));
-    *app.state::<ToolsState>().0.lock().unwrap() = Some(Tools { ffmpeg: path, ffprobe });
+    *app.state::<ToolsState>().0.lock().unwrap() = Some(Tools { ffmpeg: path, source: "manual", ffprobe });
     Ok(true)
 }
 

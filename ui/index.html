@@ -343,7 +343,7 @@
   </div>
 
   <!-- ffmpeg setup (Tauri: shown when ffmpeg isn't found, or via ⋯ → 设置 ffmpeg…) -->
-  <div id="ffmpeg-modal" class="modal hidden">
+  <dialog id="ffmpeg-modal" class="modal hidden" aria-labelledby="ff-title">
     <div class="modal-box">
       <div class="modal-title" id="ff-title">ffmpeg</div>
       <div id="ff-status" class="ff-status hidden">
@@ -352,6 +352,7 @@
         <div id="ff-note" class="ff-note hidden"></div>
       </div>
       <p class="ff-desc" id="ff-desc"></p>
+      <p id="ff-error" class="ff-desc hidden" role="alert"></p>
       <div id="ff-actions" class="ff-actions">
         <button id="ff-done" class="btn-primary hidden">完成</button>
         <button id="ff-download" class="btn-primary">下载 FFmpeg（仅一次）</button>
@@ -363,7 +364,7 @@
         <div id="ff-pct" class="progress-pct">0%</div>
       </div>
     </div>
-  </div>
+  </dialog>
 
   <!-- Advanced settings -->
   <div id="settings-modal" class="modal hidden">
