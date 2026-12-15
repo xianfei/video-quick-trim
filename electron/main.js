@@ -3,7 +3,7 @@ const path = require('path');
 const fs = require('fs');
 const os = require('os');
 const crypto = require('crypto');
-const { spawn, spawnSync } = require('child_process');
+const { spawn } = require('child_process');
 
 // Shared ffmpeg-arg logic (also used by the Tauri bridge) — single source of truth.
 const { buildArgs, buildConcatList, outputExtFor, suffixFor, hmsToSeconds } = require('../ui/export-args.js');
@@ -16,7 +16,8 @@ function unpacked(p) {
   return p ? p.replace('app.asar', 'app.asar.unpacked') : p;
 }
 const ffmpegPath = unpacked(require('ffmpeg-static'));
-require('./batch').registerBatch({ipcMain, dialog, BrowserWindow, ffmpegPath, extensions: [...VIDEO_EXTS, 'm2ts', 'mpg', 'mpeg', 'mxf']});
+require('./batch').registerBatch({ipcMain, dialog, BrowserWindow, ffmpegPath, applyTimestamps,
+  extensions: [...VIDEO_EXTS, 'm2ts', 'mpg', 'mpeg', 'mxf']});
 // Metadata (duration/resolution/codecs) is read from `ffmpeg -i` output, so we
 // ship only ffmpeg — no separate ffprobe binary to bundle.
 
@@ -125,9 +126,9 @@ app.on('window-all-closed', () => {
 
 // ---- helpers ----------------------------------------------------------------
 
-function run(cmd, args) {
+function run(cmd, args, options = {}) {
   return new Promise((resolve, reject) => {
-    const child = spawn(cmd, args, { windowsHide: true });
+    const child = spawn(cmd, args, { windowsHide: true, ...options });
     let stdout = '';
     let stderr = '';
     child.stdout.on('data', (d) => { stdout += d.toString(); });
@@ -321,22 +322,27 @@ function safeUnlink(p) {
 // Give `dest` the same modification and creation dates as the captured source
 // stat (opt-in "keep original dates"). mtime/atime are portable; creation time
 // is macOS/Windows-specific.
-function applyTimestamps(st, dest) {
-  const { atime, mtime } = st;
-  const birth = st.birthtimeMs > 0 && st.birthtime <= mtime ? st.birthtime : null;
+async function applyTimestamps(st, dest) {
+  const { atimeMs, mtimeMs, birthtimeMs } = st;
   try {
-    if (process.platform === 'darwin' && birth) {
-      // APFS pulls the creation date down to an earlier mtime, then keeps it when
-      // mtime is set later — so two utimes calls restore both exactly.
-      fs.utimesSync(dest, birth, birth);
-      fs.utimesSync(dest, atime, mtime);
-    } else {
-      fs.utimesSync(dest, atime, mtime);
-      if (process.platform === 'win32' && birth) {
-        spawnSync('powershell', ['-NoProfile', '-NonInteractive', '-Command',
-          `$f=Get-Item -LiteralPath '${dest.replace(/'/g, "''")}'; $f.CreationTime=[DateTime]::Parse('${birth.toISOString()}')`],
-          { windowsHide: true, timeout: 10000 });
-      }
+    // APFS lowers creation time when an earlier modification time is set.
+    if (process.platform === 'darwin' && birthtimeMs > 0 && birthtimeMs <= mtimeMs) {
+      fs.utimesSync(dest, birthtimeMs / 1000, birthtimeMs / 1000);
+    }
+    fs.utimesSync(dest, atimeMs / 1000, mtimeMs / 1000);
+    if (!(birthtimeMs > 0)) return;
+    if (process.platform === 'darwin' && Math.abs(fs.statSync(dest).birthtimeMs - birthtimeMs) > 1) {
+      // A copied file may have been created later than its last edit.
+      await run('/usr/bin/osascript', ['-l', 'JavaScript', '-e', `function run(args) {
+        ObjC.import('Foundation');
+        const date = $.NSDate.dateWithTimeIntervalSince1970(Number(args[1]));
+        const attrs = $.NSDictionary.dictionaryWithObjectForKey(date, $.NSFileCreationDate);
+        $.NSFileManager.defaultManager.setAttributesOfItemAtPathError(attrs, args[0], null);
+      }`, dest, String(birthtimeMs / 1000)], {timeout: 10000});
+    } else if (process.platform === 'win32') {
+      await run('powershell', ['-NoProfile', '-NonInteractive', '-Command',
+        '[System.IO.File]::SetCreationTimeUtc($env:QT_DATE_PATH, [DateTimeOffset]::FromUnixTimeMilliseconds([long]$env:QT_BIRTH_MS).UtcDateTime)'],
+        {timeout: 10000, env: {...process.env, QT_DATE_PATH: dest, QT_BIRTH_MS: String(Math.round(birthtimeMs))}});
     }
   } catch (_) { /* best effort — never fail the export over a timestamp */ }
 }
@@ -444,7 +450,7 @@ ipcMain.handle('exportClip', async (evt, opts) => {
     if (target === 'replace' && path.resolve(finalPath) !== path.resolve(filePath)) {
       safeUnlink(filePath);
     }
-    if (srcTimes) applyTimestamps(srcTimes, finalPath);
+    if (srcTimes) await applyTimestamps(srcTimes, finalPath);
     return { canceled: false, outPath: finalPath };
   } catch (err) {
     safeUnlink(tmpPath);

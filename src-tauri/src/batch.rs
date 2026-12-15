@@ -18,6 +18,7 @@ struct Process {
 }
 struct Task {
     dir: TempDir,
+    source_times: Option<fs::Metadata>,
     process: Mutex<Process>,
 }
 type Key = (String, String);
@@ -96,6 +97,7 @@ pub async fn batch_begin(
     id: String,
     file_path: String,
     trial: bool,
+    preserve_times_from: Option<String>,
 ) -> Result<String, String> {
     let mut builder = tempfile::Builder::new();
     builder.prefix(".quick-trim-");
@@ -106,6 +108,9 @@ pub async fn batch_begin(
     }
     .map_err(|e| e.to_string())?;
     let path = dir.path().to_string_lossy().into_owned();
+    let source_times = preserve_times_from
+        .filter(|_| !trial)
+        .and_then(|source| fs::metadata(source).ok());
     let state = window.state::<Tasks>();
     let mut tasks = state.0.lock().unwrap();
     let key = (window.label().into(), id);
@@ -116,6 +121,7 @@ pub async fn batch_begin(
         key,
         Arc::new(Task {
             dir,
+            source_times,
             process: Mutex::default(),
         }),
     );
@@ -348,7 +354,11 @@ pub async fn batch_end(
         let target = Path::new(&target);
         let ext = target.extension().ok_or("缺少扩展名")?;
         let output = task.dir.path().join("output").with_extension(ext);
-        return publish(&output, target).map(Some);
+        let published = publish(&output, target)?;
+        if let Some(meta) = &task.source_times {
+            super::preserve_file_times(&published, meta);
+        }
+        return Ok(Some(published));
     }
     Ok(None)
 }

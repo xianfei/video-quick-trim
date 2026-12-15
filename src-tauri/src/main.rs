@@ -760,33 +760,31 @@ fn move_into(tmp: &str, final_path: &str) -> Result<(), String> {
 // Give `dest` the same modification (and, where possible, creation) dates as the
 // captured source metadata. Best effort — never fails the export.
 fn preserve_file_times(dest: &str, meta: &std::fs::Metadata) {
+    #[cfg(any(target_os = "macos", windows))]
+    if let (Ok(created), Ok(modified), Ok(accessed)) =
+        (meta.created(), meta.modified(), meta.accessed())
+    {
+        #[cfg(target_os = "macos")]
+        use std::os::macos::fs::FileTimesExt;
+        #[cfg(windows)]
+        use std::os::windows::fs::FileTimesExt;
+        let times = std::fs::FileTimes::new()
+            .set_created(created)
+            .set_modified(modified)
+            .set_accessed(accessed);
+        if std::fs::OpenOptions::new()
+            .write(true)
+            .open(dest)
+            .and_then(|file| file.set_times(times))
+            .is_ok()
+        {
+            return;
+        }
+    }
+    // Some platforms and volumes only allow the access and modification dates.
     let mtime = filetime::FileTime::from_last_modification_time(meta);
     let atime = filetime::FileTime::from_last_access_time(meta);
-    // macOS: setting an earlier mtime pulls the creation date down; APFS then
-    // keeps it when mtime is set later — two calls restore both exactly.
-    #[cfg(target_os = "macos")]
-    if let Ok(created) = meta.created() {
-        let _ = filetime::set_file_mtime(dest, filetime::FileTime::from_system_time(created));
-    }
     let _ = filetime::set_file_times(dest, atime, mtime);
-    // filetime intentionally covers atime/mtime only. Windows exposes creation
-    // time separately, so restore the captured FILETIME explicitly (matching
-    // the Electron backend). PowerShell is present on supported Windows hosts;
-    // this remains best-effort like the other timestamp operations.
-    #[cfg(target_os = "windows")]
-    {
-        use std::os::windows::fs::MetadataExt;
-        let created = meta.creation_time();
-        let escaped = dest.replace('\'', "''");
-        let script = format!(
-            "[System.IO.File]::SetCreationTimeUtc('{}', [DateTime]::FromFileTimeUtc({}))",
-            escaped, created
-        );
-        let _ = tool_command("powershell")
-            .args(["-NoProfile", "-NonInteractive", "-Command"])
-            .arg(&script)
-            .status();
-    }
 }
 
 // A scratch file the export needs on disk (currently the lossless-concat

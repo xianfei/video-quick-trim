@@ -229,7 +229,7 @@
                 <div class="bt-pair"><label>音轨<select name="audio"><option>AAC-LC</option><option>移除音频</option></select></label>
                 <label>音频码率（kbps）<select name="audioRate"><option>96</option><option selected>128</option><option>192</option><option>256</option></select></label></div>
                 <p data-spec></p>
-                <label class="bt-chart-option"><input type="checkbox" data-ignore-tail checked>
+                <label class="bt-check"><input type="checkbox" data-ignore-tail checked>
                   码率图缩放时忽略片尾 1%</label>
                 <section class="bt-command" aria-label="FFmpeg 命令预览">
                   <div class="bt-section-head"><h3>FFmpeg 命令预览</h3><button type="button" data-copy>复制</button></div>
@@ -251,6 +251,8 @@
               <label data-name-field hidden><span data-name-label></span><input type="text" name="nameText" autocomplete="off" spellcheck="false" aria-describedby="bt-name-error"></label>
               <p id="bt-name-error" data-name-error role="status" hidden></p>
               <div class="bt-name-preview"><small>文件名预览</small><div data-name-preview></div><small>同名文件自动编号</small></div>
+              <label class="bt-check"><input type="checkbox" data-preserve-times>
+                保留原视频的创建日期和修改日期</label>
             </section>
             <div class="bt-estimate"><span>预计输出大小</span><strong data-size></strong><p data-basis></p><button data-trial-all>试编码估算整批</button>
               <details class="bt-trial"><summary>试编码需要多久？</summary><p>从每个视频的前、中、后各取 5 秒连续画面。按 0.5× 编码速度，15 秒素材约需 30 秒，另计定位和启动开销。15 秒以内的短片只编码一次。</p></details></div>
@@ -328,6 +330,11 @@
         } catch (e) { this.notify(String(e)); }
       };
       this.el('[data-origin]').onclick = () => this.setFolder('');
+      const preserveTimes = this.el('[data-preserve-times]');
+      try { preserveTimes.checked = localStorage.getItem('qt.batchPreserveTimes') === '1'; } catch {}
+      preserveTimes.onchange = () => {
+        try { localStorage.setItem('qt.batchPreserveTimes', preserveTimes.checked ? '1' : '0'); } catch {}
+      };
       this.field('nameRule').oninput = this.field('nameText').oninput = () => this.outputSettingsChanged();
       this.el('[data-add]').onclick = async () => {
         if (!this.desktop) return this.el('[data-files]').click();
@@ -690,6 +697,7 @@
       const value = name => this.field(name).value;
       return {
         duration:job.duration, outputDir:this.outputDir, nameRule:value('nameRule'), nameText:value('nameText'),
+        preserveTimes:this.el('[data-preserve-times]').checked,
         oddDimensions:job.width % 2 === 1 || job.height % 2 === 1,
         kind: 'batch', filePath: job.path || './' + job.name, container: value('container').toLowerCase(),
         video: {
@@ -710,6 +718,7 @@
 
     renderOutputSettings() {
       const running = Boolean(this.busy);
+      this.el('[data-preserve-times]').disabled = running;
       this.el('[data-folder]').disabled = running || !this.desktop;
       this.el('[data-origin]').hidden = !this.outputDir;
       this.el('[data-origin]').disabled = running;

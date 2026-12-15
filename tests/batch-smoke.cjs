@@ -38,6 +38,20 @@ async function test() {
       '-t','18','-c:v','libx264','-preset','ultrafast','-c:a','aac',video]);
     encode(['-i',video,'-t','2','-an','-c:v','copy',second]);
     fs.copyFileSync(video,trim);
+    // Distinct source dates catch accidental reuse of the first job's metadata.
+    fs.utimesSync(video, 1500000000, 1500000000);
+    fs.utimesSync(video, 1600000000, 1600000000);
+    fs.utimesSync(second, 1650000000, 1650000000);
+    if (process.platform==='darwin') {
+      // Simulate a copy whose creation date is later than its modification date.
+      execFileSync('/usr/bin/osascript',['-l','JavaScript','-e',`function run(args) {
+        ObjC.import('Foundation');
+        const attrs = $.NSDictionary.dictionaryWithObjectForKey($.NSDate.dateWithTimeIntervalSince1970(1700000000), $.NSFileCreationDate);
+        $.NSFileManager.defaultManager.setAttributesOfItemAtPathError(attrs, args[0], null);
+      }`,second]);
+      assert.equal(fs.statSync(second).birthtimeMs,1700000000000);
+    }
+    const sources = [video,second].map(p=>fs.statSync(p));
     fs.writeFileSync(sentinel,'keep');
     const invalid = path.join(dir,'invalid.mp4');
     fs.writeFileSync(invalid,'not a video');
@@ -100,6 +114,14 @@ async function test() {
     assert.equal(report.frames,3);
     assert.notEqual(report.estimate,'—');
     assert.equal(report.outputs.length,2);
+    function checkDates(output, source) {
+      const actual=fs.statSync(output);
+      assert.equal(actual.mtimeMs,source.mtimeMs,'modification time of '+output);
+      if (process.platform==='win32' || process.platform==='darwin') {
+        assert(Math.abs(actual.birthtimeMs-source.birthtimeMs)<2,'creation time of '+output);
+      }
+    }
+    report.outputs.forEach((output,i)=>checkDates(output,sources[i]));
     assert.equal(fs.readFileSync(sentinel,'utf8'),'keep');
     assert(!fs.existsSync(path.join(dir,'trim-regression-av1.mp4')),'removed job wrote an output');
     const trimInfo = require('node:child_process').spawnSync(ffmpeg,['-hide_banner','-i',trim],{encoding:'utf8'});
@@ -117,6 +139,8 @@ async function test() {
     for (const {codec,output} of report.variants) {
       const {stderr} = require('node:child_process').spawnSync(ffmpeg,['-hide_banner','-i',output],{encoding:'utf8'});
       assert.equal(path.dirname(output),outputDir);
+      if (codec==='h264') checkDates(output,sources[1]);
+      else assert.notEqual(fs.statSync(output).mtimeMs,sources[1].mtimeMs,'disabled preservation');
       assert.match(stderr,new RegExp('Video: '+codec));
       assert.match(stderr,/\d+x480/);
       assert.doesNotMatch(stderr,/Audio:/);
@@ -192,6 +216,9 @@ async function inWindow(paths,outputDir,trim,invalid) {
   check(!start.disabled && getComputedStyle(start).backgroundColor === 'rgb(242, 204, 96)','start without preview should be highlighted');
   check(ui.jobs.every(j=>j.duration>0 && !j.invalid),'input probe failed '+JSON.stringify(ui.jobs.map(j=>j.error)));
   check(el('[name=codec]').value==='libsvtav1','missing SVT-AV1');
+  const preserveTimes = el('[data-preserve-times]');
+  if (!preserveTimes.checked) preserveTimes.click();
+  check(preserveTimes.checked && ui.optionsFor(ui.jobs[0]).preserveTimes,'file date setting');
   el('.bt-advanced').open=true;
   check(el('[data-command]').textContent.includes('tune=0'),'preview did not reflect default');
   const ignoreTail = el('[data-ignore-tail]');
@@ -238,6 +265,7 @@ async function inWindow(paths,outputDir,trim,invalid) {
   el('[data-run]').click();await wait(()=>ui.paused || !ui.busy);
   check(ui.paused,'pause failed: '+el('[data-message]').textContent+' / '+ui.jobs.map(j=>j.error));
   check(!ignoreTail.disabled,'chart display option unavailable during encoding');
+  check(preserveTimes.disabled,'output date policy changed during encoding');
   check(!el('[data-add]').disabled,'cannot add while paused');
   await ui.addPaths([invalid]);
   check(ui.jobs.at(-1).invalid,'unreadable input was accepted');
@@ -300,6 +328,7 @@ async function inWindow(paths,outputDir,trim,invalid) {
     select.dispatchEvent(new Event('input',{bubbles:true}));
   };
   for (const [encoder,codec] of [['libx264','h264'],['libx265','hevc'],['libaom-av1','av1']]) {
+    if (codec==='hevc') preserveTimes.click();
     change('codec',encoder);change('mode','bitrate');change('container','MKV');
     change('resize','480');change('fps','24 fps');change('audio','移除音频');change('depth','8-bit');
     change('speed',encoder==='libaom-av1'?'6':'veryfast');

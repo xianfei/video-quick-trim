@@ -38,7 +38,7 @@ function publish(output, requested) {
   }
 }
 
-function registerBatch({ipcMain, dialog, BrowserWindow, ffmpegPath, extensions}) {
+function registerBatch({ipcMain, dialog, BrowserWindow, ffmpegPath, extensions, applyTimestamps}) {
   const tasks = new Map();
   const key = (owner, id) => owner.id + '/' + id;
   function task(owner, id) {
@@ -59,12 +59,15 @@ function registerBatch({ipcMain, dialog, BrowserWindow, ffmpegPath, extensions})
     return r.canceled ? null : r.filePaths[0];
   });
   ipcMain.handle('batchCodecs', async () => (await exec(ffmpegPath, ['-hide_banner','-encoders'], {windowsHide:true})).stdout);
-  ipcMain.handle('batchBegin', (e, {id,filePath,trial}) => {
+  ipcMain.handle('batchBegin', (e, {id,filePath,trial,preserveTimesFrom}) => {
     const owner = e.sender;
     const k = key(owner,id);
     if (tasks.has(k)) throw new Error('重复任务');
     const dir = fs.mkdtempSync(path.join(trial ? os.tmpdir() : path.dirname(filePath), '.quick-trim-'));
     const job = {dir,child:null,canceled:false,paused:false};
+    if (!trial && preserveTimesFrom) {
+      try { job.sourceTimes = fs.statSync(preserveTimesFrom); } catch {}
+    }
     job.onClose = () => {
       job.canceled = true;
       if (job.child) job.child.kill('SIGKILL');
@@ -113,12 +116,14 @@ function registerBatch({ipcMain, dialog, BrowserWindow, ffmpegPath, extensions})
       return {bytes:fs.statSync(output).size, image:output.endsWith('.png') ? fs.readFileSync(output).toString('base64') : null};
     } finally { job.child = null; }
   });
-  ipcMain.handle('batchEnd', (e,{id,target}) => {
+  ipcMain.handle('batchEnd', async (e,{id,target}) => {
     const job = task(e.sender,id);
     if (job.child) throw new Error('FFmpeg 正在运行');
     try {
-      if (target && !job.canceled) return publish(path.join(job.dir,'output'+path.extname(target)),target);
-      return null;
+      if (!target || job.canceled) return null;
+      const output = publish(path.join(job.dir,'output'+path.extname(target)),target);
+      if (job.sourceTimes) await applyTimestamps(job.sourceTimes, output);
+      return output;
     } finally {
       tasks.delete(key(e.sender,id));
       e.sender.removeListener('destroyed',job.onClose);
