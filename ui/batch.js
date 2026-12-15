@@ -76,7 +76,7 @@
     }
 
     y(rate) {
-      return 29 - 28 * rate / this.peak;
+      return 29 - 28 * Math.min(1, rate / this.peak);
     }
 
     updateCursor() {
@@ -90,23 +90,36 @@
       }
       // Use the same vertices as the SVG so the dot stays on the drawn line.
       const b = this.vertices[right], a = this.vertices[right - 1] || b;
-      const rate = a.t === b.t ? b.rate : a.rate + (b.rate - a.rate) * (t - a.t) / (b.t - a.t);
+      const weight = a.t === b.t ? 0 : (t - a.t) / (b.t - a.t);
+      const rate = a.rate + (b.rate - a.rate) * weight;
+      // Interpolate the plotted heights separately when a peak is clipped.
+      const y = this.y(a.rate) + (this.y(b.rate) - this.y(a.rate)) * weight;
       this.cursor.style.left = (fraction * 100) + '%';
-      this.cursor.style.top = (this.y(rate) / 30 * 100) + '%';
+      this.cursor.style.top = (y / 30 * 100) + '%';
       this.cursor.classList.toggle('align-left', fraction > 0.5);
       this.readout.textContent = time(t) + ' · ' + (rate < 1 ?
         Math.round(rate * 1000) + ' kbps' : rate.toFixed(2) + ' Mbps');
       this.cursor.hidden = false;
     }
 
-    render(duration, complete) {
+    render(duration, complete, ignoreTail) {
       const span = duration || this.points.at(-1)?.t || 0;
-      if (!this.dirty && this.span === span && this.complete === complete) return;
+      if (!this.dirty && this.span === span && this.complete === complete && this.ignoreTail === ignoreTail) return;
       this.dirty = false;
       this.span = span;
       this.complete = complete;
+      this.ignoreTail = ignoreTail;
       const rates = this.points.map((_, i) => this.intervalRate(i));
-      this.peak = Math.max(0.001, ...rates);
+      // FFmpeg can flush buffered packets and container metadata in the last
+      // progress report. Keep all samples for timing and hover, but let the
+      // preceding intervals determine the scale once the end time is known.
+      let scaleRates = rates;
+      if (ignoreTail && (duration || complete)) {
+        const tail = this.points.findIndex(p => p.t > span * 0.99);
+        // A short encode may have only a header and a final report.
+        if (tail > 0 && this.points[tail - 1].t >= span / 2) scaleRates = rates.slice(0, tail);
+      }
+      this.peak = Math.max(0.001, ...scaleRates);
       this.chart.setAttribute('aria-label', rates.length ?
         '输出码率曲线，最近区间 ' + rates.at(-1).toFixed(2) + ' Mbps，视频时间 ' + time(span) : '等待输出码率数据');
       this.vertices = [];
@@ -216,6 +229,8 @@
                 <div class="bt-pair"><label>音轨<select name="audio"><option>AAC-LC</option><option>移除音频</option></select></label>
                 <label>音频码率（kbps）<select name="audioRate"><option>96</option><option selected>128</option><option>192</option><option>256</option></select></label></div>
                 <p data-spec></p>
+                <label class="bt-chart-option"><input type="checkbox" data-ignore-tail checked>
+                  码率图缩放时忽略片尾 1%</label>
                 <section class="bt-command" aria-label="FFmpeg 命令预览">
                   <div class="bt-section-head"><h3>FFmpeg 命令预览</h3><button type="button" data-copy>复制</button></div>
                   <label>预览文件<select data-command-file></select></label>
@@ -256,6 +271,12 @@
       back.onclick = () => { this.hide(); this.dispatchEvent(new Event('batch-close')); };
       this.el('[data-tools]').onclick = () => this.dispatchEvent(new Event('batch-ffmpeg-settings'));
       this.el('[data-reset]').onclick = () => this.reset();
+      const ignoreTail = this.el('[data-ignore-tail]');
+      try { ignoreTail.checked = localStorage.getItem('qt.ignoreBitrateTail') !== '0'; } catch {}
+      ignoreTail.onchange = () => {
+        try { localStorage.setItem('qt.ignoreBitrateTail', ignoreTail.checked ? '1' : '0'); } catch {}
+        this.renderQueue();
+      };
       this.el('[data-form]').oninput = (event) => {
         if (!event.target.name) return;
         if (event.target.name === 'codec') this.configureCodec();
@@ -817,6 +838,7 @@
       const done = validJobs.length > 0 && validJobs.every(j=>j.output);
       const running = Boolean(this.busy);
       const list = this.el('[data-list]');
+      const ignoreTail = this.el('[data-ignore-tail]').checked;
       // Keep row controls in place while progress and metadata change.
       for (const job of this.jobs) {
         if (!job.row) {
@@ -843,7 +865,7 @@
         }
         const isActive = job === active;
         job.row.classList.toggle('active', isActive);
-        job.strip.render(job.duration, Boolean(job.output));
+        job.strip.render(job.duration, Boolean(job.output), ignoreTail);
         job.row.querySelector('small').textContent = [job.height && job.height + 'p',
           job.size != null && bytes(job.size)].filter(Boolean).join('  ·  ');
         const info = job.row.querySelector('small');

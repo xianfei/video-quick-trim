@@ -130,6 +130,8 @@ qt-batch .bt-compare-open {
 .bt-advanced .bt-pair { margin-top: 10px; }
 .bt-advanced p, .bt-estimate p { font-size: 11px; line-height: 1.6; color: var(--bt-muted); }
 .bt-advanced p { margin-top: 10px; }
+.bt-advanced .bt-chart-option { flex-direction: row; align-items: center; gap: 7px; margin-top: 12px; cursor: pointer; }
+.bt-chart-option input { accent-color: var(--bt-accent); cursor: pointer; }
 .bt-estimate { margin-top: 15px; padding: 12px; background: #292a29; border: 1px solid #42433e; border-radius: 7px; }
 .bt-estimate strong { display: block; margin: 4px 0; font: 600 23px/1.2 var(--bt-mono); letter-spacing: -1px; }
 .bt-foot { display: flex; flex: 0 0 auto; align-items: center; gap: clamp(20px,4vw,68px); padding: 14px 25px; border-top: 1px solid var(--bt-line); background: #222324; }

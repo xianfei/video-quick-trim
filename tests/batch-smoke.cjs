@@ -194,6 +194,22 @@ async function inWindow(paths,outputDir,trim,invalid) {
   check(el('[name=codec]').value==='libsvtav1','missing SVT-AV1');
   el('.bt-advanced').open=true;
   check(el('[data-command]').textContent.includes('tune=0'),'preview did not reflect default');
+  const ignoreTail = el('[data-ignore-tail]');
+  check(ignoreTail.checked,'final bitrate spike protection should default to on');
+  // Reproduce a muxer flush in the last 0.1% independently of machine speed.
+  const {strip,duration} = ui.jobs[0];
+  strip.record(duration * 0.5, 1000000, duration);
+  strip.record(duration * 0.99, 3000000, duration);
+  strip.record(duration * 0.999, 5000000, duration);
+  strip.record(duration, 8000000, duration);
+  ui.renderQueue();
+  const scaled = strip.line.getAttribute('d');
+  check(strip.peak===strip.intervalRate(1) && strip.vertices.at(-1).rate===strip.intervalRate(3),
+    'tail distorted the chart scale or lost the true bitrate');
+  ignoreTail.click();
+  check(strip.peak===strip.intervalRate(3) && strip.line.getAttribute('d')!==scaled,'full scale was not restored');
+  ignoreTail.click();
+  check(strip.line.getAttribute('d')===scaled && strip.points.length===4,'display toggle discarded chart data');
   el('[name=performance]').value='light';
   el('[name=performance]').dispatchEvent(new Event('input',{bubbles:true}));
   check(el('[data-command]').textContent.includes('lp=1'),'CPU policy missing');
@@ -221,6 +237,7 @@ async function inWindow(paths,outputDir,trim,invalid) {
   el('[data-run]').click();await wait(()=>ui.operation && !el('[data-run]').disabled);
   el('[data-run]').click();await wait(()=>ui.paused || !ui.busy);
   check(ui.paused,'pause failed: '+el('[data-message]').textContent+' / '+ui.jobs.map(j=>j.error));
+  check(!ignoreTail.disabled,'chart display option unavailable during encoding');
   check(!el('[data-add]').disabled,'cannot add while paused');
   await ui.addPaths([invalid]);
   check(ui.jobs.at(-1).invalid,'unreadable input was accepted');
